@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="app_name">瞬跳</string>
+    <string name="app_name_en">AdSkipper</string>
+
+    <string name="accessibility_service_name">瞬跳</string>
+
+    <string name="accessibility_service_summary">识别并点击所选应用中的广告跳过按钮</string>
+
+    <string name="accessibility_service_description">瞬跳通过无障碍服务读取所选应用的界面结构，识别广告中的“跳过”或“关闭”按钮，并在符合规则时自动点击。界面信息仅在本机处理，不会上传到网络。你可以随时在系统设置中关闭此服务。</string>
+
+    <string name="home_title">瞬跳</string>
+    <string name="home_subtitle">少一点等待，多一点轻松</string>
+
+    <string name="service_status_title">无障碍服务</string>
+    <string name="service_status_connected">服务已连接</string>
+    <string name="service_status_disconnected">服务未连接</string>
+
+    <string name="offline_mode_title">纯离线运行</string>
+    <string name="offline_mode_description">所有数据仅保存在本机，无需联网。</string>
+
+    <string name="project_stage_description">基础服务已就绪，自动跳过功能尚未启用。</string>
+
+    <string name="action_confirm">确定</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
+    <string name="action_back">返回</string>
+    <string name="action_save">保存</string>
+    <string name="action_retry">重试</string>
+
+</resources>

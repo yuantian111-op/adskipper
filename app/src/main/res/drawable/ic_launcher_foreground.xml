@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 盾牌投影 -->
+    <path
+        android:fillColor="#003E36"
+        android:fillAlpha="0.24"
+        android:pathData="M56,27
+                          L80,36
+                          L80,53
+                          C80,68 70,79 56,85
+                          C42,79 32,68 32,53
+                          L32,36
+                          Z" />
+
+    <!-- 白色盾牌主体 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24
+                          L78,33
+                          L78,50
+                          C78,65 68,76 54,82
+                          C40,76 30,65 30,50
+                          L30,33
+                          Z" />
+
+    <!-- 盾牌内部轻微分层 -->
+    <path
+        android:fillColor="#E0F7F2"
+        android:pathData="M54,29
+                          L73,36.2
+                          L73,50
+                          C73,62 65.5,71 54,76.5
+                          Z" />
+
+    <!-- 闪电主体 -->
+    <path
+        android:fillColor="#007D6D"
+        android:pathData="M55.5,34
+                          L40,55
+                          Q39,56.5 41,56.5
+                          L50.5,56.5
+                          L47,69
+                          Q46.5,71 48.5,69.5
+                          L64,48.5
+                          Q65,47 63,47
+                          L53.5,47
+                          L57,35
+                          Q57.5,33 55.5,34
+                          Z" />
+
+    <!-- 闪电高光 -->
+    <path
+        android:fillColor="#00AB91"
+        android:pathData="M55.5,34
+                          L40,55
+                          Q39,56.5 41,56.5
+                          L50.5,56.5
+                          L53.5,47
+                          L57,35
+                          Q57.5,33 55.5,34
+                          Z" />
+
+    <!-- 跳过终止竖线 -->
+    <path
+        android:fillColor="#007D6D"
+        android:pathData="M66,42
+                          Q66,40 68,40
+                          Q70,40 70,42
+                          L70,60
+                          Q70,62 68,62
+                          Q66,62 66,60
+                          Z" />
+
+</vector>

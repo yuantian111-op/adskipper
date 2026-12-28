@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标背景：纯净青白（与 ic_launcher_anime.webp 闪电盾牌前景配套） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#EDFEFD"
+        android:pathData="M0,0H108V108H0Z" />
+
+    <!-- 左上柔和青白光晕 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M0,0H108V64C72,52 44,34 0,8Z" />
+
+    <!-- 右下极淡薄荷青过渡 -->
+    <path
+        android:fillColor="#D6F7F4"
+        android:fillAlpha="0.50"
+        android:pathData="M108,108H0V82C34,94 70,104 108,72Z" />
+
+</vector>
