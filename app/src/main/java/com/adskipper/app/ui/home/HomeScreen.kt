@@ -2,14 +2,26 @@ package com.adskipper.app.ui.home
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.adskipper.app.engine.PopupExterminateMode
@@ -18,8 +30,6 @@ import com.adskipper.app.ui.MainUiState
 /**
  * 首页：二次元清透风格。页面结构只负责列表编排与弹窗状态，
  * 具体卡片实现拆分在 HomeAnimeCards / HomeStatsCards / HomeQuickSettings / HomeRecentLogs。
- *
- * 入参回调与重构前完全一致（含保留的 onToggleGlobalPopup 默认参数）。
  */
 @Composable
 fun HomeScreen(
@@ -31,11 +41,7 @@ fun HomeScreen(
     onToggleVibrate: (Boolean) -> Unit,
     onChangeDefaultSplashMs: (Long) -> Unit,
     onChangePopupExterminateMode: (PopupExterminateMode) -> Unit,
-    onToggleGlobalPopup: (Boolean) -> Unit = {},
-    onToggleZeroFlashShield: (Boolean) -> Unit,
-    onChangeShieldMaxDurationMs: (Long) -> Unit,
-    onToggleShieldPureSolidOnly: (Boolean) -> Unit,
-    onToggleTurboCoordinateMemory: (Boolean) -> Unit
+    onToggleGlobalPopup: (Boolean) -> Unit = {}
 ) {
     var showWindowDialog by rememberSaveable { mutableStateOf(false) }
     val prefs = state.prefs
@@ -93,11 +99,7 @@ fun HomeScreen(
         item(key = "settings") {
             QuickSettingsSection(
                 prefs = prefs,
-                onToggleZeroFlashShield = onToggleZeroFlashShield,
-                onToggleShieldPureSolidOnly = onToggleShieldPureSolidOnly,
-                onChangeShieldMaxDurationMs = onChangeShieldMaxDurationMs,
                 onChangePopupExterminateMode = onChangePopupExterminateMode,
-                onToggleTurboCoordinateMemory = onToggleTurboCoordinateMemory,
                 onToggleToast = onToggleToast,
                 onToggleVibrate = onToggleVibrate,
                 onEditDefaultWindow = { showWindowDialog = true }
@@ -122,7 +124,7 @@ fun HomeScreen(
         }
 
         item(key = "privacy") {
-            HomePrivacyFooter()
+            HomeLocalProcessingFooter()
         }
     }
 
@@ -134,6 +136,31 @@ fun HomeScreen(
                 onChangeDefaultSplashMs(value)
                 showWindowDialog = false
             }
+        )
+    }
+}
+
+@Composable
+private fun HomeLocalProcessingFooter(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = colors.onSurfaceVariant
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "本机规则处理 · 零数据上传",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
         )
     }
 }

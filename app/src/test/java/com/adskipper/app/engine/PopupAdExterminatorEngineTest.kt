@@ -288,12 +288,16 @@ class PopupAdExterminatorEngineTest {
             text = "限时特惠 会员专享",
             bounds = ScreenBounds(150, 500, 930, 1200),
             clickable = false,
-            layer = 1,
+            layer = 2,
             className = "android.widget.TextView"
         )
+        val overlayCloseButton = closeButton.copy(windowLayer = 2)
         val hit = requireHit(
             engine.evaluate(
-                input = scanInput(nodes = listOf(adBanner, closeButton)),
+                input = scanInput(
+                    nodes = listOf(adBanner, overlayCloseButton),
+                    isOverlayWindowPresent = true
+                ),
                 policy = defaultPolicy,
                 rules = defaultRules
             )
@@ -343,14 +347,15 @@ class PopupAdExterminatorEngineTest {
     }
 
     @Test
-    fun channelB3_bottomCenteredNoTextIcon_hitsInOverlayPopupWithAdContext() {
-        val nodes = listOf(
+    fun channelB3_abolished_bilibiliHomeAndVideoPageNoTextIconNeverTriggers() {
+        // 1:1 复刻 B 站首页/视频页含推广文案与右上角无文案小图标的真机误触场景：必须绝不触发
+        val bilibiliHomeNodes = listOf(
             node(
                 id = 1,
-                text = "惊喜福利 立即领取",
-                bounds = ScreenBounds(120, 520, 960, 1500),
+                text = "商业推广 惊喜福利 立即领取",
+                bounds = ScreenBounds(60, 420, 980, 760),
                 clickable = false,
-                layer = 2,
+                layer = 0,
                 className = "android.widget.TextView"
             ),
             node(
@@ -358,24 +363,92 @@ class PopupAdExterminatorEngineTest {
                 viewId = null,
                 text = null,
                 description = null,
+                bounds = ScreenBounds(940, 260, 1020, 340),
+                clickable = true,
+                layer = 0,
+                className = "android.widget.ImageView"
+            ),
+            node(
+                id = 3,
+                viewId = null,
+                text = null,
+                description = null,
                 bounds = ScreenBounds(492, 1680, 588, 1776),
                 clickable = true,
-                layer = 2,
+                layer = 0,
                 className = "android.widget.ImageView"
             )
         )
 
-        val hit = requireHit(
-            engine.evaluate(
-                input = scanInput(nodes = nodes, isOverlayWindowPresent = true),
-                policy = defaultPolicy,
-                rules = defaultRules
+        val homeDecision = engine.evaluate(
+            input = scanInput(
+                nodes = bilibiliHomeNodes,
+                activityName = "tv.danmaku.bili.MainActivityV2",
+                isOverlayWindowPresent = false
+            ),
+            policy = defaultPolicy,
+            rules = defaultRules
+        )
+        assertTrue(homeDecision is PopupExterminateDecision.NoMatch)
+
+        // 即使在独立浮层中，无文案且无关闭 ID 的未知纯图标也绝不进行 B3 几何盲猜
+        val overlayNoTextNodes = bilibiliHomeNodes.map { it.copy(windowLayer = 2) }
+        val overlayDecision = engine.evaluate(
+            input = scanInput(
+                nodes = overlayNoTextNodes,
+                activityName = "tv.danmaku.bili.videov2.VideoDetailsActivity",
+                isOverlayWindowPresent = true
+            ),
+            policy = defaultPolicy,
+            rules = defaultRules
+        )
+        assertTrue(overlayDecision is PopupExterminateDecision.NoMatch)
+    }
+
+    @Test
+    fun channelB_singleWindowHomeFeed_neverTriggersWithCloseOrCancelText() {
+        val nodes = listOf(
+            node(
+                id = 1,
+                text = "新人专享 立即领取88元",
+                bounds = ScreenBounds(120, 500, 960, 900),
+                clickable = false,
+                layer = 0,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 2,
+                text = "关闭",
+                bounds = ScreenBounds(880, 320, 980, 400),
+                clickable = true,
+                layer = 0,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 3,
+                text = "取消",
+                bounds = ScreenBounds(200, 1200, 420, 1300),
+                clickable = true,
+                layer = 0,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 4,
+                text = "以后再说",
+                bounds = ScreenBounds(560, 1200, 820, 1300),
+                clickable = true,
+                layer = 0,
+                className = "android.widget.TextView"
             )
         )
 
-        assertEquals(PopupAdExterminatorEngine.CHANNEL_B3_ICON_GEOMETRY, hit.matchChannel)
-        assertTrue(hit.candidate.score in 820..920)
-        assertEquals(2, hit.candidate.clickTargetNodeId)
+        val decision = engine.evaluate(
+            input = scanInput(nodes = nodes, isOverlayWindowPresent = false),
+            policy = defaultPolicy,
+            rules = defaultRules
+        )
+
+        assertTrue(decision is PopupExterminateDecision.NoMatch)
     }
 
     @Test
@@ -580,7 +653,7 @@ class PopupAdExterminatorEngineTest {
     }
 
     @Test
-    fun clickableAncestorResolution_selectsParentContainerForNonClickableIcon() {
+    fun clickableAncestorResolution_selectsParentContainerForNonClickableSemanticClose() {
         val parent = node(
             id = 10,
             parentId = null,
@@ -590,14 +663,15 @@ class PopupAdExterminatorEngineTest {
             depth = 1,
             className = "android.widget.FrameLayout"
         )
-        val childIcon = node(
+        val childCloseLabel = node(
             id = 11,
             parentId = 10,
-            bounds = ScreenBounds(510, 1700, 570, 1760),
+            text = "关闭",
+            bounds = ScreenBounds(490, 1700, 590, 1760),
             clickable = false,
             layer = 2,
             depth = 2,
-            className = "android.widget.ImageView"
+            className = "android.widget.TextView"
         )
         val contextNode = node(
             id = 12,
@@ -611,7 +685,7 @@ class PopupAdExterminatorEngineTest {
         val hit = requireHit(
             engine.evaluate(
                 input = scanInput(
-                    nodes = listOf(parent, childIcon, contextNode),
+                    nodes = listOf(parent, childCloseLabel, contextNode),
                     isOverlayWindowPresent = true
                 ),
                 policy = defaultPolicy,
@@ -619,7 +693,7 @@ class PopupAdExterminatorEngineTest {
             )
         )
 
-        assertEquals(PopupAdExterminatorEngine.CHANNEL_B3_ICON_GEOMETRY, hit.matchChannel)
+        assertEquals(PopupAdExterminatorEngine.CHANNEL_B1_SEMANTIC_CLOSE, hit.matchChannel)
         assertEquals(SkipActionType.ANCESTOR_CLICK, hit.candidate.actionType)
         assertEquals(10, hit.candidate.clickTargetNodeId)
     }
@@ -629,27 +703,44 @@ class PopupAdExterminatorEngineTest {
         val tracker = PopupCooldownTracker()
         val sigA = "com.example.shopapp|MainActivity|standard:立即领取|10x15"
         val sigB = "com.example.shopapp|MainActivity|standard:领红包|18x4"
-        val sigC = "com.example.shopapp|MainActivity|standard:优惠券|10x10"
+        val sigC = "com.example.shopapp|MainActivity|standard:超值优惠|10x10"
 
-        // 1. 首次允许，记录后进入 2500ms 冷却
+        // 1. 首次允许，记录后进入 4000ms 应用级冷却（即使签名变化也拒绝）
         assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 1000L))
         tracker.recordAttempt(packageName, sigA, nowMs = 1000L)
-        assertFalse(tracker.canExterminate(packageName, sigA, nowMs = 3499L))
-        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 3500L))
+        assertFalse(tracker.canExterminate(packageName, sigA, nowMs = 4999L))
+        assertFalse(tracker.canExterminate(packageName, sigB, nowMs = 4999L))
+        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 5000L))
 
         // 2. 6 秒内同一签名再次出现并尝试 -> 自动进入 30 秒静默退避
-        tracker.recordAttempt(packageName, sigA, nowMs = 3600L)
+        tracker.recordAttempt(packageName, sigA, nowMs = 5000L)
         assertFalse(tracker.canExterminate(packageName, sigA, nowMs = 10_000L))
-        assertFalse(tracker.canExterminate(packageName, sigA, nowMs = 33_599L))
-        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 33_600L))
+        assertFalse(tracker.canExterminate(packageName, sigA, nowMs = 34_999L))
+        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 35_000L))
 
         // 3. 会话上限 3 次
-        tracker.recordAttempt(packageName, sigB, nowMs = 34_000L)
-        assertFalse(tracker.canExterminate(packageName, sigC, nowMs = 37_000L))
+        tracker.recordAttempt(packageName, sigB, nowMs = 35_000L)
+        assertFalse(tracker.canExterminate(packageName, sigC, nowMs = 40_000L))
 
         // 4. resetForPackage 后恢复可用
         tracker.resetForPackage(packageName)
-        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 37_000L))
+        assertTrue(tracker.canExterminate(packageName, sigA, nowMs = 40_000L))
+    }
+
+    @Test
+    fun cooldownTracker_blocksDifferentSignaturesWithin4000msGlobalAppCooldown() {
+        val tracker = PopupCooldownTracker()
+        val sig1 = "tv.danmaku.bili|MainActivity|standard:商业推广|10x10"
+        val sig2 = "tv.danmaku.bili|MainActivity|standard:商业推广|11x12"
+
+        assertTrue(tracker.canExterminate("tv.danmaku.bili", sig1, nowMs = 10_000L))
+        tracker.recordAttempt("tv.danmaku.bili", sig1, nowMs = 10_000L)
+
+        // 4000ms 内坐标抖动换了不同签名也必须拦截
+        assertFalse(tracker.canExterminate("tv.danmaku.bili", sig2, nowMs = 11_000L))
+        assertFalse(tracker.canExterminate("tv.danmaku.bili", sig2, nowMs = 13_999L))
+        // 4000ms 后放行
+        assertTrue(tracker.canExterminate("tv.danmaku.bili", sig2, nowMs = 14_000L))
     }
 
     @Test
@@ -1054,6 +1145,352 @@ class PopupAdExterminatorEngineTest {
                 policy = defaultPolicy,
                 rules = defaultRules
             )
+        )
+    }
+
+    @Test
+    fun invisibleNodes_neverTriggerAcrossChannelsA_B_and_C() {
+        val invisibleChannelA = listOf(
+            node(
+                id = 1,
+                viewId = "$packageName:id/tt_insert_dislike_icon_img",
+                visible = false,
+                clickable = true
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = invisibleChannelA),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        val invisibleFloatClose = listOf(
+            node(
+                id = 2,
+                viewId = "com.dianping.v1:id/float_close",
+                bounds = ScreenBounds(980, 1800, 1030, 1850),
+                visible = false,
+                clickable = true
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = invisibleFloatClose),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        val invisibleChannelB1 = listOf(
+            node(
+                id = 3,
+                text = "新人专享 领红包",
+                bounds = ScreenBounds(120, 600, 960, 1200),
+                clickable = false,
+                layer = 2,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 4,
+                text = "关闭",
+                bounds = ScreenBounds(420, 1320, 660, 1410),
+                clickable = true,
+                visible = false,
+                layer = 2,
+                className = "android.widget.TextView"
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = invisibleChannelB1, isOverlayWindowPresent = true),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+    }
+
+    @Test
+    fun nonSemanticClickableCloseButton_neverDegradesToGestureTap() {
+        // 通道 B1 不可语义点击（clickable = false 且无可点击小父容器）-> 不降级手势，返回 NoMatch
+        val b1Nodes = listOf(
+            node(
+                id = 1,
+                text = "限时特惠 领红包",
+                bounds = ScreenBounds(120, 600, 960, 1200),
+                clickable = false,
+                layer = 2,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 2,
+                text = "以后再说",
+                bounds = ScreenBounds(420, 1320, 660, 1410),
+                clickable = false,
+                visible = true,
+                layer = 2,
+                className = "android.widget.TextView"
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = b1Nodes, isOverlayWindowPresent = true),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        // 通道 A 不可语义点击 -> 不降级手势，返回 NoMatch
+        val aNodes = listOf(
+            node(
+                id = 3,
+                viewId = "$packageName:id/tt_insert_dislike_icon_img",
+                clickable = false,
+                visible = true
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = aNodes),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        // 通道 C1 不可语义点击 -> 不降级手势，返回 NoMatch
+        val c1Nodes = listOf(
+            node(
+                id = 4,
+                viewId = "com.dianping.v1:id/float_close",
+                bounds = ScreenBounds(980, 1800, 1030, 1850),
+                clickable = false,
+                visible = true
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = c1Nodes),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+    }
+
+    @Test
+    fun channelB_modalGate_blocksOverlayWithOver48NodesOrBottomNavTabs() {
+        val manyNodes = buildList {
+            add(
+                node(
+                    id = 1,
+                    text = "限时特惠 领红包",
+                    bounds = ScreenBounds(120, 500, 960, 900),
+                    clickable = false,
+                    layer = 2,
+                    className = "android.widget.TextView"
+                )
+            )
+            add(
+                node(
+                    id = 2,
+                    text = "关闭",
+                    bounds = ScreenBounds(880, 320, 980, 400),
+                    clickable = true,
+                    layer = 2,
+                    className = "android.widget.TextView"
+                )
+            )
+            for (i in 3..50) {
+                add(
+                    node(
+                        id = i,
+                        text = "列表项$i",
+                        bounds = ScreenBounds(100, 950, 900, 1050),
+                        clickable = false,
+                        layer = 2,
+                        className = "android.widget.TextView"
+                    )
+                )
+            }
+        }
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = manyNodes, isOverlayWindowPresent = true),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        val nodesWithTabs = listOf(
+            node(
+                id = 1,
+                text = "限时特惠 领红包",
+                bounds = ScreenBounds(120, 500, 960, 900),
+                clickable = false,
+                layer = 2,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 2,
+                text = "关闭",
+                bounds = ScreenBounds(880, 320, 980, 400),
+                clickable = true,
+                layer = 2,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 3,
+                text = "首页",
+                bounds = ScreenBounds(40, 2240, 200, 2360),
+                clickable = true,
+                layer = 2,
+                className = "android.widget.TextView"
+            ),
+            node(
+                id = 4,
+                text = "我的",
+                bounds = ScreenBounds(880, 2240, 1040, 2360),
+                clickable = true,
+                layer = 2,
+                className = "android.widget.TextView"
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = nodesWithTabs, isOverlayWindowPresent = true),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+    }
+
+    @Test
+    fun channelB1_standardMode_rejectsCancelSkipAndIknowLabels() {
+        listOf("取消", "跳过", "我知道了").forEach { riskyLabel ->
+            val nodes = listOf(
+                node(
+                    id = 1,
+                    text = "限时特惠 领红包",
+                    bounds = ScreenBounds(120, 600, 960, 1200),
+                    clickable = false,
+                    layer = 2,
+                    className = "android.widget.TextView"
+                ),
+                node(
+                    id = 2,
+                    text = riskyLabel,
+                    bounds = ScreenBounds(380, 1320, 700, 1410),
+                    clickable = true,
+                    layer = 2,
+                    className = "android.widget.TextView"
+                )
+            )
+            assertTrue(
+                "STANDARD 档不应误点「$riskyLabel」",
+                engine.evaluate(
+                    input = scanInput(
+                        nodes = nodes,
+                        mode = PopupExterminateMode.STANDARD,
+                        isOverlayWindowPresent = true
+                    ),
+                    policy = defaultPolicy,
+                    rules = defaultRules
+                ) is PopupExterminateDecision.NoMatch
+            )
+        }
+    }
+
+    @Test
+    fun channelC1_strictBoundaryMatch_rejectsSubstringPollution() {
+        listOf("weird_float_close_container", "xfloat_close").forEach { pollutedId ->
+            val nodes = listOf(
+                node(
+                    id = 1,
+                    viewId = "$packageName:id/$pollutedId",
+                    bounds = ScreenBounds(980, 1800, 1030, 1850),
+                    clickable = true,
+                    visible = true
+                )
+            )
+            assertTrue(
+                engine.evaluate(
+                    input = scanInput(nodes = nodes),
+                    policy = defaultPolicy,
+                    rules = defaultRules
+                ) is PopupExterminateDecision.NoMatch
+            )
+        }
+    }
+
+    @Test
+    fun channelC2_rejectsJumpPhraseContainerAndOversizedCloseButton() {
+        val jumpPhraseNodes = listOf(
+            node(
+                id = 100,
+                parentId = null,
+                text = "点击下载",
+                bounds = ScreenBounds(860, 1650, 1060, 1920),
+                clickable = false,
+                layer = 0,
+                className = "android.widget.FrameLayout"
+            ),
+            node(
+                id = 101,
+                parentId = 100,
+                viewId = "$packageName:id/pendant_banner_img",
+                bounds = ScreenBounds(860, 1700, 1050, 1920),
+                clickable = true,
+                layer = 0
+            ),
+            node(
+                id = 102,
+                parentId = 100,
+                viewId = "$packageName:id/iv_close",
+                bounds = ScreenBounds(1005, 1650, 1055, 1700),
+                clickable = true,
+                layer = 0
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = jumpPhraseNodes),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
+        )
+
+        val oversizedCloseNodes = listOf(
+            node(
+                id = 200,
+                parentId = null,
+                bounds = ScreenBounds(860, 1650, 1060, 1920),
+                clickable = false,
+                layer = 0,
+                className = "android.widget.FrameLayout"
+            ),
+            node(
+                id = 201,
+                parentId = 200,
+                viewId = "$packageName:id/pendant_banner_img",
+                bounds = ScreenBounds(960, 1800, 1000, 1840),
+                clickable = true,
+                layer = 0
+            ),
+            node(
+                id = 202,
+                parentId = 200,
+                viewId = "$packageName:id/iv_close",
+                bounds = ScreenBounds(920, 1650, 1040, 1770),
+                clickable = true,
+                layer = 0
+            )
+        )
+        assertTrue(
+            engine.evaluate(
+                input = scanInput(nodes = oversizedCloseNodes),
+                policy = defaultPolicy,
+                rules = defaultRules
+            ) is PopupExterminateDecision.NoMatch
         )
     }
 }

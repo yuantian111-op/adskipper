@@ -313,18 +313,6 @@ class MainViewModel(
             if (enabled) PopupExterminateMode.STANDARD else PopupExterminateMode.OFF
         )
 
-    fun setZeroFlashShieldEnabled(enabled: Boolean) =
-        write { repository.setZeroFlashShieldEnabled(enabled) }
-
-    fun setShieldMaxDurationMs(ms: Long) =
-        write { repository.setShieldMaxDurationMs(ms.coerceIn(1000L, 3000L)) }
-
-    fun setShieldPureSolidOnly(pureSolidOnly: Boolean) =
-        write { repository.setShieldPureSolidOnly(pureSolidOnly) }
-
-    fun setTurboCoordinateMemory(enabled: Boolean) =
-        write { repository.setTurboCoordinateMemory(enabled) }
-
     fun setShowSystemApps(show: Boolean) =
         write { repository.setShowSystemApps(show) }
 

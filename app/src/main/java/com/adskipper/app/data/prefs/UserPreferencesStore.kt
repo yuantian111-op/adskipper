@@ -33,7 +33,8 @@ data class UserPrefs(
     val globalSkipPopupAds: Boolean = false,
     val showSystemApps: Boolean = false,
     val seededInitialApps: Boolean = false,
-    val zeroFlashShieldEnabled: Boolean = true,
+    // 兼容保留字段：已移除开屏遮罩与坐标记忆能力，始终默认关闭。
+    val zeroFlashShieldEnabled: Boolean = false,
     val shieldMaxDurationMs: Long = 1000L,
     val shieldPureSolidOnly: Boolean = true,
     val turboCoordinateMemory: Boolean = false,
@@ -330,8 +331,8 @@ class UserPreferencesStore(
                 ?: defaults.showSystemApps,
             seededInitialApps = this[Keys.SEEDED_INITIAL_APPS]
                 ?: defaults.seededInitialApps,
-            zeroFlashShieldEnabled = this[Keys.ZERO_FLASH_SHIELD_ENABLED]
-                ?: defaults.zeroFlashShieldEnabled,
+            // 已移除开屏遮罩与坐标记忆逻辑，旧配置升级后也强制关闭。
+            zeroFlashShieldEnabled = false,
             shieldMaxDurationMs = this[Keys.SHIELD_MAX_DURATION_MS]
                 ?.coerceIn(
                     MIN_SHIELD_MAX_DURATION_MS,
@@ -340,8 +341,7 @@ class UserPreferencesStore(
                 ?: defaults.shieldMaxDurationMs,
             shieldPureSolidOnly = this[Keys.SHIELD_PURE_SOLID_ONLY]
                 ?: defaults.shieldPureSolidOnly,
-            turboCoordinateMemory = this[Keys.TURBO_COORDINATE_MEMORY]
-                ?: defaults.turboCoordinateMemory,
+            turboCoordinateMemory = false,
             popupExterminateMode = this[Keys.POPUP_EXTERMINATE_MODE]?.let { raw ->
                 PopupExterminateMode.entries.firstOrNull { it.name == raw }
             } ?: defaults.popupExterminateMode

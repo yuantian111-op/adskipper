@@ -8,8 +8,8 @@ package com.adskipper.app.engine
  * 流水线：
  * 1. 模式与策略门禁检查；
  * 2. 敏感页面与敏感业务词一票否决守卫；
- * 3. 三通道识别（通道 A 硬广告规则 1000+；通道 C 悬浮挂件/浮标消杀 960+；通道 B 上下文协同消杀 820–920）；
- * 4. 可点击目标解析（NODE_CLICK -> ANCESTOR_CLICK -> GESTURE_TAP）；
+ * 3. 三通道识别（通道 A 硬广告规则 1000+；通道 C 悬浮挂件/浮标消杀 960+；通道 B 真实独立模态弹窗上下文协同消杀 820–920）；
+ * 4. 可点击目标解析（NODE_CLICK -> ANCESTOR_CLICK；禁止降级 GESTURE_TAP）；
  * 5. 生成稳定弹窗签名并输出命中决策。
  */
 class PopupAdExterminatorEngine {
@@ -43,17 +43,13 @@ class PopupAdExterminatorEngine {
         private const val MAX_ANCESTOR_AREA_MULTIPLIER = 8L
         private const val MAX_ANCESTOR_SCREEN_AREA_PERCENT = 6
 
-        private const val B3_MIN_ICON_EDGE_PX = 28
-        private const val B3_MAX_ICON_EDGE_PX = 180
-        private const val B3_MIN_ASPECT_RATIO = 0.6f
-        private const val B3_MAX_ASPECT_RATIO = 1.65f
+        private const val MAX_MODAL_WINDOW_NODE_COUNT = 48
 
         private const val CHANNEL_A_VIEW_ID_BASE_SCORE = 1040
         private const val CHANNEL_A_TEXT_BASE_SCORE = 1000
         private const val CHANNEL_C_BASE_SCORE = 960
         private const val CHANNEL_B1_BASE_SCORE = 900
         private const val CHANNEL_B2_BASE_SCORE = 860
-        private const val CHANNEL_B3_BASE_SCORE = 820
 
         private const val SIGNATURE_GRID_DIVISOR = 20
 
@@ -173,12 +169,39 @@ class PopupAdExterminatorEngine {
             "卸载",
             "立即领取",
             "查看详情",
+            "点击跳转",
+            "点击下载",
+            "摇一摇",
             "打开应用",
             "立即打开",
             "立即体验",
             "立即进入",
             "立即购买",
-            "立即注册"
+            "立即注册",
+            "前往",
+            "了解详情",
+            "扭动",
+            "滑动进入",
+            "跳转"
+        )
+
+        /**
+         * 通道 C2 父容器与兄弟节点禁止包含的广告跳转文案。
+         */
+        private val adJumpPhrases = listOf(
+            "查看详情",
+            "点击跳转",
+            "点击下载",
+            "摇一摇",
+            "打开应用",
+            "立即体验",
+            "前往",
+            "了解详情",
+            "立即打开",
+            "扭动",
+            "滑动进入",
+            "立即下载",
+            "跳转"
         )
 
         private val protectedControlKeywords = listOf(
@@ -195,35 +218,29 @@ class PopupAdExterminatorEngine {
         )
 
         /**
-         * STANDARD 档强广告/营销上下文词。
+         * STANDARD 档强广告/营销弹窗上下文词（仅保留明确弹窗营销组合词）。
          */
         private val standardAdContextKeywords = listOf(
-            "广告",
             "商业推广",
-            "赞助",
             "立即领取",
             "领红包",
             "领现金",
-            "限时优惠",
             "限时特惠",
+            "限时优惠",
             "新人专享",
-            "免费领",
             "免费领取",
-            "去看看",
-            "立即体验",
-            "立即查看",
             "点击下载",
             "下载体验",
             "摇一摇",
-            "优惠券",
             "专享福利",
             "惊喜福利",
             "立即抽奖",
             "拆红包",
-            "开会员",
             "立即开通",
             "会员专享",
-            "超值优惠"
+            "超值优惠",
+            "开屏广告",
+            "广告弹窗"
         )
 
         /**
@@ -248,11 +265,11 @@ class PopupAdExterminatorEngine {
         )
 
         /**
-         * B1 语义关闭按钮文案集合。
+         * B1 明确拒绝/关闭文案集合（STANDARD 与 AGGRESSIVE 均允许）。
          */
-        private val semanticCloseLabels = setOf(
+        private val standardSemanticCloseLabels = setOf(
             "关闭",
-            "取消",
+            "关闭弹窗",
             "暂不",
             "暂不开启",
             "暂不更新",
@@ -262,14 +279,18 @@ class PopupAdExterminatorEngine {
             "残忍拒绝",
             "不用了",
             "不再提醒",
-            "我知道了",
             "不了",
-            "忽略",
-            "跳过",
             "×",
             "✕",
-            "✖",
-            "x"
+            "✖"
+        )
+
+        /**
+         * 仅在 AGGRESSIVE 档且命中 aggressive 软广上下文时允许的确认/忽略词。
+         */
+        private val aggressiveSoftAdCloseLabels = setOf(
+            "我知道了",
+            "忽略"
         )
 
         /**
@@ -534,31 +555,26 @@ class PopupAdExterminatorEngine {
             bestMatch = floatingMatch
         }
 
-        // 通道 B：仅在上下文证据命中时协同评估（820–920 分）
-        val contextEvidence = detectAdContextEvidence(
-            nodes = contextWindowNodes,
-            mode = input.mode
-        )
-
-        if (contextEvidence != null) {
-            val forbidBottomB3 = shouldForbidBottomB3(
-                allNodes = input.nodes,
-                screenWidth = input.screenWidth,
-                screenHeight = input.screenHeight
+        // 通道 B：仅在真实独立模态弹窗 + 上下文证据命中时协同评估（820–920 分）
+        if (isRealModalOverlayWindow(input = input, contextWindowNodes = contextWindowNodes)) {
+            val contextEvidence = detectAdContextEvidence(
+                nodes = contextWindowNodes,
+                mode = input.mode
             )
 
-            for (node in contextWindowNodes) {
-                val match = evaluateChannelB(
-                    node = node,
-                    input = input,
-                    nodesById = nodesById,
-                    blocklistPhrases = blocklistPhrases,
-                    contextEvidence = contextEvidence,
-                    forbidBottomB3 = forbidBottomB3
-                ) ?: continue
+            if (contextEvidence != null) {
+                for (node in contextWindowNodes) {
+                    val match = evaluateChannelB(
+                        node = node,
+                        input = input,
+                        nodesById = nodesById,
+                        blocklistPhrases = blocklistPhrases,
+                        contextEvidence = contextEvidence
+                    ) ?: continue
 
-                if (bestMatch == null || isBetterMatch(match, bestMatch)) {
-                    bestMatch = match
+                    if (bestMatch == null || isBetterMatch(match, bestMatch)) {
+                        bestMatch = match
+                    }
                 }
             }
         }
@@ -669,7 +685,7 @@ class PopupAdExterminatorEngine {
         popupCloseTextRules: List<SkipRuleSpec>,
         blocklistPhrases: Set<String>
     ): CandidateMatch? {
-        if (!node.isEnabled || isProtectedControl(node)) {
+        if (!node.isEnabled || !node.isVisibleToUser || isProtectedControl(node)) {
             return null
         }
 
@@ -735,13 +751,16 @@ class PopupAdExterminatorEngine {
             input = input,
             blocklistPhrases = blocklistPhrases
         )
+        if (target.actionType == SkipActionType.GESTURE_TAP) {
+            return null
+        }
 
         val actionBonus = when (target.actionType) {
             SkipActionType.NODE_CLICK -> 12
             SkipActionType.ANCESTOR_CLICK -> 6
             SkipActionType.GESTURE_TAP -> 0
         }
-        val visibilityBonus = if (node.isVisibleToUser) 8 else 0
+        val visibilityBonus = 8
         val layerBonus = node.windowLayer.coerceIn(0, 10)
         val totalScore = baseScore + actionBonus + visibilityBonus + layerBonus
 
@@ -766,10 +785,9 @@ class PopupAdExterminatorEngine {
         input: PopupScanInput,
         nodesById: Map<Int, UiNodeSnapshot>,
         blocklistPhrases: Set<String>,
-        contextEvidence: ContextEvidenceResult,
-        forbidBottomB3: Boolean
+        contextEvidence: ContextEvidenceResult
     ): CandidateMatch? {
-        if (!node.isEnabled || isProtectedControl(node)) {
+        if (!node.isEnabled || !node.isVisibleToUser || isProtectedControl(node)) {
             return null
         }
 
@@ -786,8 +804,14 @@ class PopupAdExterminatorEngine {
             return null
         }
 
+        val allowAggressiveSoftAdLabels =
+            input.mode == PopupExterminateMode.AGGRESSIVE && !contextEvidence.isStandardTier
+
         // B1: 语义关闭按钮
-        val b1Label = findB1SemanticCloseLabel(node)
+        val b1Label = findB1SemanticCloseLabel(
+            node = node,
+            allowAggressiveSoftAdLabels = allowAggressiveSoftAdLabels
+        )
         if (b1Label != null && isSafePopupBounds(node.bounds, input, MAX_B1_TARGET_WIDTH_PERCENT)) {
             val target = resolveActionTarget(
                 node = node,
@@ -795,6 +819,9 @@ class PopupAdExterminatorEngine {
                 input = input,
                 blocklistPhrases = blocklistPhrases
             )
+            if (target.actionType == SkipActionType.GESTURE_TAP) {
+                return null
+            }
             val actionBonus = when (target.actionType) {
                 SkipActionType.NODE_CLICK -> 12
                 SkipActionType.ANCESTOR_CLICK -> 6
@@ -831,6 +858,9 @@ class PopupAdExterminatorEngine {
                 input = input,
                 blocklistPhrases = blocklistPhrases
             )
+            if (target.actionType == SkipActionType.GESTURE_TAP) {
+                return null
+            }
             val actionBonus = when (target.actionType) {
                 SkipActionType.NODE_CLICK -> 12
                 SkipActionType.ANCESTOR_CLICK -> 6
@@ -852,43 +882,6 @@ class PopupAdExterminatorEngine {
                     tapY = node.bounds.centerY
                 ),
                 matchChannel = CHANNEL_B2_GENERIC_CLOSE_ID,
-                contextEvidence = contextEvidence.evidenceLabel
-            )
-        }
-
-        // B3: 无文案纯图标 × 几何识别
-        if (
-            isChannelB3IconCandidate(
-                node = node,
-                input = input,
-                nodesById = nodesById,
-                forbidBottomB3 = forbidBottomB3
-            )
-        ) {
-            val target = resolveActionTarget(
-                node = node,
-                nodesById = nodesById,
-                input = input,
-                blocklistPhrases = blocklistPhrases
-            )
-            if (target.actionType == SkipActionType.GESTURE_TAP) {
-                return null
-            }
-            val actionBonus = if (target.actionType == SkipActionType.NODE_CLICK) 12 else 6
-            val tierBonus = if (contextEvidence.isStandardTier) 8 else 0
-            val score = (CHANNEL_B3_BASE_SCORE + actionBonus + tierBonus).coerceIn(820, 920)
-            return CandidateMatch(
-                candidate = SkipCandidate(
-                    node = node,
-                    clickTargetNodeId = target.nodeId,
-                    actionType = target.actionType,
-                    matchedRuleId = "popup.channel_b3.icon_geometry",
-                    matchedLabel = "×",
-                    score = score,
-                    tapX = node.bounds.centerX,
-                    tapY = node.bounds.centerY
-                ),
-                matchChannel = CHANNEL_B3_ICON_GEOMETRY,
                 contextEvidence = contextEvidence.evidenceLabel
             )
         }
@@ -955,7 +948,7 @@ class PopupAdExterminatorEngine {
         enabledFloatingRulesByPattern: Map<String, SkipRuleSpec>,
         disabledFloatingPatterns: Set<String>
     ): CandidateMatch? {
-        if (!node.isEnabled || isProtectedControl(node)) {
+        if (!node.isEnabled || !node.isVisibleToUser || isProtectedControl(node)) {
             return null
         }
 
@@ -977,7 +970,7 @@ class PopupAdExterminatorEngine {
         }
 
         val matchedFloatingId = floatingPendantCloseIds.firstOrNull { id ->
-            shortId == id || shortId.contains(id)
+            shortId == id || shortId.endsWith("_$id") || shortId.startsWith("${id}_")
         } ?: return null
 
         if (matchedFloatingId in disabledFloatingPatterns) {
@@ -1002,13 +995,16 @@ class PopupAdExterminatorEngine {
             input = input,
             blocklistPhrases = blocklistPhrases
         )
+        if (target.actionType == SkipActionType.GESTURE_TAP) {
+            return null
+        }
 
         val actionBonus = when (target.actionType) {
             SkipActionType.NODE_CLICK -> 12
             SkipActionType.ANCESTOR_CLICK -> 6
             SkipActionType.GESTURE_TAP -> 0
         }
-        val visibilityBonus = if (node.isVisibleToUser) 8 else 0
+        val visibilityBonus = 8
         val layerBonus = node.windowLayer.coerceIn(0, 5)
         val totalScore = CHANNEL_C_BASE_SCORE + 4 + actionBonus + visibilityBonus + layerBonus
 
@@ -1048,7 +1044,7 @@ class PopupAdExterminatorEngine {
             return null
         }
 
-        if (isBlockedCandidateNode(container, blocklistPhrases)) {
+        if (isBlockedCandidateNode(container, blocklistPhrases) || hasAdJumpPhrase(container)) {
             return null
         }
 
@@ -1074,7 +1070,7 @@ class PopupAdExterminatorEngine {
         var bestMatch: CandidateMatch? = null
 
         for (closeChild in sameLayerChildren) {
-            if (isProtectedControl(closeChild)) {
+            if (!closeChild.isVisibleToUser || isProtectedControl(closeChild)) {
                 continue
             }
 
@@ -1105,8 +1101,13 @@ class PopupAdExterminatorEngine {
                 continue
             }
 
+            if (directChildren.any { it.nodeId != closeChild.nodeId && hasAdJumpPhrase(it) }) {
+                continue
+            }
+
             val matchingContent = contentSiblings.firstOrNull { (contentNode, _) ->
-                contentNode.nodeId != closeChild.nodeId
+                contentNode.nodeId != closeChild.nodeId &&
+                    isSafeCloseVsContentGeometry(closeChild.bounds, contentNode.bounds)
             } ?: continue
 
             if (hasExcessiveLabelLength(closeChild)) {
@@ -1127,13 +1128,16 @@ class PopupAdExterminatorEngine {
                 input = input,
                 blocklistPhrases = blocklistPhrases
             )
+            if (target.actionType == SkipActionType.GESTURE_TAP) {
+                continue
+            }
 
             val actionBonus = when (target.actionType) {
                 SkipActionType.NODE_CLICK -> 12
                 SkipActionType.ANCESTOR_CLICK -> 6
                 SkipActionType.GESTURE_TAP -> 0
             }
-            val visibilityBonus = if (closeChild.isVisibleToUser) 8 else 0
+            val visibilityBonus = 8
             val layerBonus = closeChild.windowLayer.coerceIn(0, 5)
             val totalScore = CHANNEL_C_BASE_SCORE + actionBonus + visibilityBonus + layerBonus
 
@@ -1245,7 +1249,69 @@ class PopupAdExterminatorEngine {
         return null
     }
 
-    private fun findB1SemanticCloseLabel(node: UiNodeSnapshot): String? {
+    private fun isRealModalOverlayWindow(
+        input: PopupScanInput,
+        contextWindowNodes: List<UiNodeSnapshot>
+    ): Boolean {
+        if (!input.isOverlayWindowPresent) {
+            return false
+        }
+        if (contextWindowNodes.size > MAX_MODAL_WINDOW_NODE_COUNT) {
+            return false
+        }
+        var tabKeywordHits = 0
+        for (node in contextWindowNodes) {
+            val labels = listOfNotNull(node.text, node.contentDescription)
+            val matchesTab = labels.any { raw ->
+                normalizeLabel(raw) in bottomNavTabKeywords
+            }
+            if (matchesTab) {
+                tabKeywordHits += 1
+                if (tabKeywordHits >= 2) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun hasAdJumpPhrase(node: UiNodeSnapshot): Boolean {
+        val labels = listOfNotNull(node.text, node.contentDescription)
+        for (raw in labels) {
+            if (raw.isBlank()) {
+                continue
+            }
+            val normalized = normalizeForMatch(raw)
+            if (adJumpPhrases.any { phrase -> normalized.contains(phrase) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isSafeCloseVsContentGeometry(
+        closeBounds: ScreenBounds,
+        contentBounds: ScreenBounds
+    ): Boolean {
+        if (closeBounds.area > contentBounds.area) {
+            return false
+        }
+        val overlapLeft = maxOf(closeBounds.left, contentBounds.left)
+        val overlapTop = maxOf(closeBounds.top, contentBounds.top)
+        val overlapRight = minOf(closeBounds.right, contentBounds.right)
+        val overlapBottom = minOf(closeBounds.bottom, contentBounds.bottom)
+        if (overlapRight <= overlapLeft || overlapBottom <= overlapTop) {
+            return true
+        }
+        val overlapArea = (overlapRight.toLong() - overlapLeft.toLong()) *
+            (overlapBottom.toLong() - overlapTop.toLong())
+        return overlapArea * 2L <= contentBounds.area
+    }
+
+    private fun findB1SemanticCloseLabel(
+        node: UiNodeSnapshot,
+        allowAggressiveSoftAdLabels: Boolean
+    ): String? {
         val rawCandidates = listOfNotNull(node.text, node.contentDescription)
         for (raw in rawCandidates) {
             if (raw.length > MAX_RAW_LABEL_LENGTH) {
@@ -1255,7 +1321,11 @@ class PopupAdExterminatorEngine {
             if (normalized.isEmpty() || normalized.length > MAX_B1_LABEL_LENGTH) {
                 continue
             }
-            if (normalized.lowercase() in semanticCloseLabels) {
+            val lower = normalized.lowercase()
+            if (lower in standardSemanticCloseLabels) {
+                return normalized
+            }
+            if (allowAggressiveSoftAdLabels && lower in aggressiveSoftAdCloseLabels) {
                 return normalized
             }
         }
@@ -1273,118 +1343,6 @@ class PopupAdExterminatorEngine {
     private fun hasExcludedInputId(viewId: String): Boolean {
         val normalized = viewId.lowercase()
         return excludedInputIdTokens.any { token -> normalized.contains(token) }
-    }
-
-    private fun isChannelB3IconCandidate(
-        node: UiNodeSnapshot,
-        input: PopupScanInput,
-        nodesById: Map<Int, UiNodeSnapshot>,
-        forbidBottomB3: Boolean
-    ): Boolean {
-        val bounds = node.bounds
-        if (!bounds.isValidIn(input.screenWidth, input.screenHeight)) {
-            return false
-        }
-
-        if (
-            bounds.width !in B3_MIN_ICON_EDGE_PX..B3_MAX_ICON_EDGE_PX ||
-            bounds.height !in B3_MIN_ICON_EDGE_PX..B3_MAX_ICON_EDGE_PX
-        ) {
-            return false
-        }
-
-        val aspectRatio = bounds.width.toFloat() / bounds.height.toFloat()
-        if (aspectRatio < B3_MIN_ASPECT_RATIO || aspectRatio > B3_MAX_ASPECT_RATIO) {
-            return false
-        }
-
-        if (!isEmptyOrSymbolOnly(node.text) || !isEmptyOrSymbolOnly(node.contentDescription)) {
-            return false
-        }
-
-        val hasClickableSelfOrParent = if (node.isClickable && node.isEnabled) {
-            true
-        } else {
-            val parent = node.parentId?.let { nodesById[it] }
-            parent != null &&
-                parent.windowLayer == node.windowLayer &&
-                parent.isEnabled &&
-                parent.isClickable &&
-                !isProtectedControl(parent)
-        }
-
-        if (!hasClickableSelfOrParent) {
-            return false
-        }
-
-        val screenW = input.screenWidth.toLong()
-        val screenH = input.screenHeight.toLong()
-        val cx = bounds.centerX.toLong()
-        val cy = bounds.centerY.toLong()
-
-        val inBottomCenter =
-            cx * 100L in (screenW * 38L)..(screenW * 62L) &&
-                cy * 100L in (screenH * 62L)..(screenH * 92L)
-
-        val inTopRight =
-            cx * 100L in (screenW * 70L)..(screenW * 97L) &&
-                cy * 100L in (screenH * 8L)..(screenH * 38L)
-
-        if (inBottomCenter) {
-            if (forbidBottomB3 && node.windowLayer <= 0) {
-                return false
-            }
-            return true
-        }
-
-        return inTopRight
-    }
-
-    private fun shouldForbidBottomB3(
-        allNodes: List<UiNodeSnapshot>,
-        screenWidth: Int,
-        screenHeight: Int
-    ): Boolean {
-        val screenW = screenWidth.toLong()
-        val screenH = screenHeight.toLong()
-        var tabKeywordHits = 0
-        var bottomBarClickableCount = 0
-
-        for (node in allNodes) {
-            val cy = node.bounds.centerY.toLong()
-            if (cy * 100L < screenH * 82L) {
-                continue
-            }
-
-            if (node.isClickable && cy * 100L >= screenH * 85L && node.bounds.width.toLong() * 2L < screenW) {
-                bottomBarClickableCount += 1
-            }
-
-            val labels = listOfNotNull(node.text, node.contentDescription)
-            val matchesTab = labels.any { raw ->
-                val normalized = normalizeLabel(raw)
-                normalized in bottomNavTabKeywords
-            }
-            if (matchesTab) {
-                tabKeywordHits += 1
-            }
-        }
-
-        return tabKeywordHits >= 2 || bottomBarClickableCount >= 4
-    }
-
-    private fun isEmptyOrSymbolOnly(raw: String?): Boolean {
-        if (raw.isNullOrBlank()) {
-            return true
-        }
-        val cleaned = normalizeLabel(raw)
-        if (cleaned.isEmpty()) {
-            return true
-        }
-        if (cleaned.length > 2) {
-            return false
-        }
-        return cleaned.none { ch -> ch.isLetterOrDigit() }
     }
 
     private fun isSensitiveActivity(activityClassName: String?): Boolean {
@@ -1695,13 +1653,15 @@ class PopupCooldownTracker {
         signature: String,
         nowMs: Long,
         cooldownMs: Long = 2500L,
-        maxHitsPerSession: Int = 3
+        maxHitsPerSession: Int = 3,
+        globalAppCooldownMs: Long = 4000L
     ): Boolean {
         if (
             packageName.isBlank() ||
             signature.isBlank() ||
             nowMs < 0L ||
             cooldownMs < 0L ||
+            globalAppCooldownMs < 0L ||
             maxHitsPerSession <= 0
         ) {
             return false
@@ -1723,7 +1683,8 @@ class PopupCooldownTracker {
         }
 
         val lastAttempt = state.lastAttemptAtMs
-        if (lastAttempt != null && nowMs - lastAttempt < cooldownMs) {
+        val effectiveCooldownMs = maxOf(cooldownMs, globalAppCooldownMs)
+        if (lastAttempt != null && nowMs - lastAttempt < effectiveCooldownMs) {
             return false
         }
 

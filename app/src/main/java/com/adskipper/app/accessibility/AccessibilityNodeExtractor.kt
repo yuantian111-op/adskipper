@@ -45,8 +45,8 @@ class AccessibilityNodeExtractor {
         private const val MAX_RAW_LABEL_LENGTH = 129
         private const val MAX_CLASS_LENGTH = 256
         private const val MAX_VIEW_ID_LENGTH = 512
-        private const val SUB_FULLSCREEN_WIDTH_PERCENT = 92
-        private const val SUB_FULLSCREEN_HEIGHT_PERCENT = 82
+        private const val SUB_FULLSCREEN_WIDTH_PERCENT = 88
+        private const val SUB_FULLSCREEN_HEIGHT_PERCENT = 78
     }
 
     private data class WindowMeta(
@@ -166,10 +166,11 @@ class AccessibilityNodeExtractor {
                         .thenByDescending { it.isActive }
                 )
 
-                var packageAppWindowCount = 0
+                val visiblePackageLayers = HashSet<Int>()
+                var topVisibleWindowFound = false
+                var topVisibleIsFocusedOrActive = false
                 var topPackageWindowIsSubFullscreen = false
                 var topActivePackageWindowFound = false
-                var topAnyPackageWindowChecked = false
 
                 for (meta in orderedWindows) {
                     val root = platformValue { meta.window.root } ?: continue
@@ -180,35 +181,34 @@ class AccessibilityNodeExtractor {
                         continue
                     }
 
-                    packageAppWindowCount += 1
+                    // 仅统计可见且有有效面积的同包 TYPE_APPLICATION 窗口，排除后台残影与同层双窗口误判。
+                    windowRect.setEmpty()
+                    val boundsRead = platformValue {
+                        meta.window.getBoundsInScreen(windowRect)
+                        true
+                    } == true
+                    val hasValidArea = boundsRead && windowRect.width() > 0 && windowRect.height() > 0
+                    val isRootVisible = platformValue { root.isVisibleToUser } == true
 
-                    if (
-                        effScreenW > 0 &&
-                        effScreenH > 0 &&
-                        (!topActivePackageWindowFound || !topAnyPackageWindowChecked)
-                    ) {
-                        val isTopCandidate = meta.isActive || meta.isFocused
-                        if (isTopCandidate || !topAnyPackageWindowChecked) {
-                            windowRect.setEmpty()
-                            val boundsRead = platformValue {
-                                meta.window.getBoundsInScreen(windowRect)
-                                true
-                            } == true
+                    if (hasValidArea && isRootVisible) {
+                        visiblePackageLayers.add(meta.layer)
 
-                            if (boundsRead && windowRect.width() > 0 && windowRect.height() > 0) {
-                                val subFullscreen =
-                                    windowRect.width() < (effScreenW * SUB_FULLSCREEN_WIDTH_PERCENT / 100) ||
-                                        windowRect.height() < (effScreenH * SUB_FULLSCREEN_HEIGHT_PERCENT / 100)
+                        val isFocusedOrActive = meta.isFocused || meta.isActive
+                        if (!topVisibleWindowFound) {
+                            topVisibleWindowFound = true
+                            topVisibleIsFocusedOrActive = isFocusedOrActive
+                        }
 
-                                if (isTopCandidate) {
-                                    topActivePackageWindowFound = true
-                                    topAnyPackageWindowChecked = true
-                                    topPackageWindowIsSubFullscreen = subFullscreen
-                                } else {
-                                    topAnyPackageWindowChecked = true
-                                    topPackageWindowIsSubFullscreen = subFullscreen
-                                }
-                            }
+                        if (
+                            effScreenW > 0 &&
+                            effScreenH > 0 &&
+                            isFocusedOrActive &&
+                            !topActivePackageWindowFound
+                        ) {
+                            topActivePackageWindowFound = true
+                            topPackageWindowIsSubFullscreen =
+                                windowRect.width() < (effScreenW * SUB_FULLSCREEN_WIDTH_PERCENT / 100) ||
+                                    windowRect.height() < (effScreenH * SUB_FULLSCREEN_HEIGHT_PERCENT / 100)
                         }
                     }
 
@@ -225,7 +225,11 @@ class AccessibilityNodeExtractor {
                     )
                 }
 
-                hasOverlayWindow = packageAppWindowCount >= 2 || topPackageWindowIsSubFullscreen
+                val hasMultiLayerActiveOverlay =
+                    visiblePackageLayers.size >= 2 &&
+                        topVisibleWindowFound &&
+                        topVisibleIsFocusedOrActive
+                hasOverlayWindow = topPackageWindowIsSubFullscreen || hasMultiLayerActiveOverlay
             } finally {
                 windows.forEach { window ->
                     window.releaseSafely()

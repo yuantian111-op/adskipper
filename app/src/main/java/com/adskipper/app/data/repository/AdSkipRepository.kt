@@ -73,10 +73,11 @@ data class RuntimeConfigSnapshot(
     val globalSkipPopupAds: Boolean = false,
     val appPolicies: Map<String, AppSkipPolicy> = emptyMap(),
     val activeRules: List<SkipRuleSpec> = emptyList(),
-    val zeroFlashShieldEnabled: Boolean = true,
-    val shieldMaxDurationMs: Long = 1800L,
-    val shieldPureSolidOnly: Boolean = false,
-    val turboCoordinateMemory: Boolean = true,
+    // 兼容保留字段：已移除开屏遮罩与坐标记忆能力，始终默认关闭。
+    val zeroFlashShieldEnabled: Boolean = false,
+    val shieldMaxDurationMs: Long = 1000L,
+    val shieldPureSolidOnly: Boolean = true,
+    val turboCoordinateMemory: Boolean = false,
     val savedCoordinates: Map<String, SavedSkipCoordinate> = emptyMap(),
     val popupExterminateMode: PopupExterminateMode = PopupExterminateMode.STANDARD
 )
@@ -1295,10 +1296,11 @@ class AdSkipRepository(
                 safePolicies
             ),
             activeRules = activeRules,
-            zeroFlashShieldEnabled = prefs.zeroFlashShieldEnabled,
+            // 已移除开屏遮罩与坐标记忆能力，运行时快照始终强制关闭。
+            zeroFlashShieldEnabled = false,
             shieldMaxDurationMs = prefs.shieldMaxDurationMs,
             shieldPureSolidOnly = prefs.shieldPureSolidOnly,
-            turboCoordinateMemory = prefs.turboCoordinateMemory,
+            turboCoordinateMemory = false,
             savedCoordinates = Collections.unmodifiableMap(
                 safeCoordinates
             ),

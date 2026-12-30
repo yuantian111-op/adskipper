@@ -38,9 +38,9 @@ class AdSkipMatcherEngine {
 
         private const val MAX_ANCESTOR_DEPTH = 3
 
-        private const val MAX_ANCESTOR_AREA_MULTIPLIER = 8L
+        private const val MAX_ANCESTOR_AREA_MULTIPLIER = 4L
 
-        private const val MAX_ANCESTOR_SCREEN_AREA_PERCENT = 6
+        private const val MAX_ANCESTOR_SCREEN_AREA_PERCENT = 3
 
         private const val CORNER_HORIZONTAL_PERCENT = 30
 
@@ -156,12 +156,20 @@ class AdSkipMatcherEngine {
             "恢复出厂",
             "立即领取",
             "查看详情",
+            "点击跳转",
+            "点击下载",
+            "摇一摇",
             "打开应用",
             "立即打开",
             "立即体验",
             "立即进入",
             "立即购买",
-            "立即注册"
+            "立即注册",
+            "前往",
+            "了解详情",
+            "扭动",
+            "滑动进入",
+            "跳转"
         )
 
         /**
@@ -314,12 +322,20 @@ class AdSkipMatcherEngine {
         val nodesById = HashMap<Int, UiNodeSnapshot>(
             input.nodes.size
         )
+        val childrenByParentId = HashMap<Int, MutableList<UiNodeSnapshot>>()
 
         for (node in input.nodes) {
             if (nodesById.put(node.nodeId, node) != null) {
                 return SkipDecision.SkippedByGuard(
                     reason = "当前扫描存在重复节点标识"
                 )
+            }
+
+            val parentId = node.parentId
+            if (parentId != null) {
+                childrenByParentId
+                    .getOrPut(parentId) { mutableListOf() }
+                    .add(node)
             }
         }
 
@@ -379,9 +395,18 @@ class AdSkipMatcherEngine {
             val actionTarget = resolveActionTarget(
                 node = node,
                 nodesById = nodesById,
+                childrenByParentId = childrenByParentId,
                 input = input,
                 blocklistPhrases = preparedRules.blocklistPhrases
             )
+
+            if (
+                actionTarget.actionType == SkipActionType.GESTURE_TAP &&
+                !node.isVisibleToUser
+            ) {
+                rejectedByGuard = true
+                continue
+            }
 
             val score = calculateScore(
                 node = node,
@@ -957,6 +982,7 @@ class AdSkipMatcherEngine {
     private fun resolveActionTarget(
         node: UiNodeSnapshot,
         nodesById: Map<Int, UiNodeSnapshot>,
+        childrenByParentId: Map<Int, List<UiNodeSnapshot>>,
         input: WindowScanInput,
         blocklistPhrases: List<String>
     ): ActionTarget {
@@ -999,6 +1025,12 @@ class AdSkipMatcherEngine {
                     ancestor = parent.bounds,
                     child = node.bounds,
                     input = input
+                ) &&
+                !hasUnsafeDescendantRedirectContext(
+                    ancestor = parent,
+                    excludedNodeId = node.nodeId,
+                    childrenByParentId = childrenByParentId,
+                    blocklistPhrases = blocklistPhrases
                 )
             ) {
                 return ActionTarget(
@@ -1014,6 +1046,52 @@ class AdSkipMatcherEngine {
             nodeId = node.nodeId,
             actionType = SkipActionType.GESTURE_TAP
         )
+    }
+
+    /**
+     * 校验可点击祖先子树内是否混杂广告跳转引导文案，
+     * 防止点击跳过按钮父容器时反点进广告复合热区。
+     */
+    private fun hasUnsafeDescendantRedirectContext(
+        ancestor: UiNodeSnapshot,
+        excludedNodeId: Int,
+        childrenByParentId: Map<Int, List<UiNodeSnapshot>>,
+        blocklistPhrases: List<String>
+    ): Boolean {
+        val queue = ArrayList<UiNodeSnapshot>()
+        val visited = HashSet<Int>()
+        visited.add(ancestor.nodeId)
+        queue.add(ancestor)
+
+        var index = 0
+        while (index < queue.size) {
+            val current = queue[index++]
+            val children = childrenByParentId[current.nodeId] ?: continue
+
+            for (child in children) {
+                if (!visited.add(child.nodeId)) {
+                    return true
+                }
+
+                if (child.windowLayer != ancestor.windowLayer) {
+                    return true
+                }
+
+                if (
+                    child.nodeId != excludedNodeId &&
+                    isBlockedNode(
+                        node = child,
+                        blocklistPhrases = blocklistPhrases
+                    )
+                ) {
+                    return true
+                }
+
+                queue.add(child)
+            }
+        }
+
+        return false
     }
 
     /**

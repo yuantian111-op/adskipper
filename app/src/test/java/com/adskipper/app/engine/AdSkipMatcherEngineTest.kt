@@ -1217,13 +1217,13 @@ class AdSkipMatcherEngineTest {
     }
 
     @Test
-    fun nonClickableNodeWithoutParent_usesGestureCenter() {
+    fun nonClickableVisibleNodeWithoutParent_usesGestureCenter() {
         val candidate = requireHit(
             evaluate(
                 nodes = listOf(
                     node(
                         clickable = false,
-                        visible = false
+                        visible = true
                     )
                 )
             )
@@ -1240,6 +1240,156 @@ class AdSkipMatcherEngineTest {
     }
 
     @Test
+    fun invisibleNonClickableNode_neverDegradesToGestureTap() {
+        assertGuarded(
+            evaluate(
+                nodes = listOf(
+                    node(
+                        clickable = false,
+                        visible = false
+                    )
+                )
+            )
+        )
+    }
+
+    @Test
+    fun invisibleNodeWithSafeClickableAncestor_stillAllowsAncestorClick() {
+        val parent = node(
+            id = 2,
+            text = null,
+            bounds = ScreenBounds(890, 70, 1050, 160),
+            clickable = true,
+            visible = false,
+            depth = 1
+        )
+        val child = node(
+            id = 1,
+            parentId = 2,
+            clickable = false,
+            visible = false,
+            depth = 2
+        )
+
+        val candidate = requireHit(
+            evaluate(nodes = listOf(parent, child))
+        )
+
+        assertEquals(SkipActionType.ANCESTOR_CLICK, candidate.actionType)
+        assertEquals(2, candidate.clickTargetNodeId)
+    }
+
+    @Test
+    fun ancestorClick_rejectsContainerWrappingAdRedirectSibling() {
+        val parent = node(
+            id = 10,
+            text = null,
+            bounds = ScreenBounds(860, 60, 1060, 200),
+            clickable = true,
+            depth = 1,
+            className = "android.widget.FrameLayout"
+        )
+        val skipChild = node(
+            id = 11,
+            parentId = 10,
+            text = "跳过 3s",
+            bounds = ScreenBounds(900, 80, 1040, 130),
+            clickable = false,
+            visible = true,
+            depth = 2
+        )
+        val adRedirectSibling = node(
+            id = 12,
+            parentId = 10,
+            text = "点击查看详情",
+            bounds = ScreenBounds(880, 140, 1040, 190),
+            clickable = false,
+            visible = true,
+            depth = 2
+        )
+
+        val decision = evaluate(
+            nodes = listOf(parent, skipChild, adRedirectSibling)
+        )
+
+        // 绝不选择父容器执行 ANCESTOR_CLICK（避免反点进广告跳转热区）
+        if (decision is SkipDecision.Hit) {
+            assertFalse(decision.candidate.actionType == SkipActionType.ANCESTOR_CLICK)
+        }
+
+        // 若包含「摇一摇」子孙节点且跳过子节点不可见，直接拦截
+        val shakeWrapper = node(
+            id = 20,
+            parentId = 10,
+            text = null,
+            bounds = ScreenBounds(880, 140, 1040, 190),
+            clickable = false,
+            depth = 2
+        )
+        val shakeText = node(
+            id = 21,
+            parentId = 20,
+            text = "摇一摇",
+            bounds = ScreenBounds(880, 140, 1040, 190),
+            clickable = false,
+            depth = 3
+        )
+        val invisibleSkipChild = skipChild.copy(isVisibleToUser = false)
+        assertGuarded(
+            evaluate(nodes = listOf(parent, invisibleSkipChild, shakeWrapper, shakeText))
+        )
+    }
+
+    @Test
+    fun ancestorAreaMultiplier_rejectsOver4xParentAndOver3PercentScreenArea() {
+        val child = node(
+            id = 1,
+            parentId = 2,
+            clickable = false,
+            visible = true,
+            bounds = ScreenBounds(900, 100, 950, 140),
+            depth = 2
+        )
+        // 50x40 = 2000; parent = 100x100 = 10000 (5x > 4x)
+        val parentOver4x = node(
+            id = 2,
+            text = null,
+            bounds = ScreenBounds(880, 80, 980, 180),
+            clickable = true,
+            depth = 1
+        )
+
+        val candidate = requireHit(
+            evaluate(nodes = listOf(child, parentOver4x))
+        )
+        assertEquals(SkipActionType.GESTURE_TAP, candidate.actionType)
+    }
+
+    @Test
+    fun mixedSkipAndRedirectLabels_areBlockedByProtectedTargetPhrases() {
+        listOf(
+            "跳过摇一摇",
+            "扭动跳过",
+            "跳过 查看详情",
+            "跳过 点击下载",
+            "跳过 立即体验",
+            "跳过 打开应用",
+            "点击跳转"
+        ).forEach { mixedLabel ->
+            assertNotHit(
+                evaluate(
+                    nodes = listOf(
+                        node(
+                            viewId = "$packageName:id/skip_btn",
+                            text = mixedLabel
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    @Test
     fun splashViewId_outranksCornerTextAndPopupViewId() {
         val splashView = node(
             id = 1,
@@ -1247,7 +1397,7 @@ class AdSkipMatcherEngineTest {
             text = null,
             bounds = ScreenBounds(450, 1000, 600, 1070),
             clickable = false,
-            visible = false,
+            visible = true,
             layer = 0
         )
 
@@ -1295,7 +1445,7 @@ class AdSkipMatcherEngineTest {
             text = "跳过",
             bounds = ScreenBounds(450, 1000, 600, 1070),
             clickable = false,
-            visible = false,
+            visible = true,
             layer = 0
         )
 

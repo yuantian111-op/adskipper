@@ -190,81 +190,48 @@ internal fun HealthCheckCard(
         else -> "待处理"
     }
 
-    DiagnosticSectionCard(
-        title = "运行状态体检",
-        icon = Icons.Outlined.MonitorHeart,
-        trailing = {
-            AnimeStatusPill(
-                text = summaryText,
-                containerColor = summaryColor.copy(alpha = 0.14f),
-                contentColor = colors.onSurface,
-                dotColor = summaryColor
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        DiagnosticSectionCard(
+            title = "运行状态体检",
+            icon = Icons.Outlined.MonitorHeart,
+            trailing = {
+                AnimeStatusPill(
+                    text = summaryText,
+                    containerColor = summaryColor.copy(alpha = 0.14f),
+                    contentColor = colors.onSurface,
+                    dotColor = summaryColor
+                )
+            }
+        ) {
+            StatusItem(title = "无障碍系统开关", healthy = enabled, positive = "已开启", negative = "未开启", unhealthyColor = accents.danger)
+            StatusItem(title = "服务真实绑定状态", healthy = connected, positive = "已连接", negative = "未连接", unhealthyColor = accents.danger)
+            val serviceMessage = when {
+                connected && enabled -> "系统开关已开启，服务已完成真实绑定。"
+                connected -> "服务已连接，但系统开关状态不一致，请检查系统设置。"
+                enabled -> "系统开关已开启，但服务尚未绑定。请尝试关闭后重新开启无障碍服务，并检查后台限制。"
+                else -> "请在系统无障碍设置中找到“瞬跳”，手动开启服务。"
+            }
+            Text(
+                text = serviceMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (connected && enabled) colors.onSurfaceVariant else accents.danger
             )
+            PrimaryActionButton(text = "打开无障碍设置", icon = Icons.Outlined.AccessibilityNew, onClick = onOpenAccessibility)
+            AnimeSoftDivider()
+            StatusItem(title = "电池优化白名单", healthy = batteryIgnored, positive = "已加入", negative = "未加入", unhealthyColor = accents.warning)
+            Text(
+                text = if (batteryIgnored) "系统电池优化已豁免，仍建议检查厂商后台管理设置。" else "允许瞬跳不受电池优化限制，有助于降低后台服务被系统中断的概率。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            SoftOutlinedButton(
+                text = if (batteryIgnored) "查看电池优化设置" else "设置电池优化白名单",
+                icon = Icons.Outlined.BatteryChargingFull,
+                onClick = onRequestBatteryWhitelist
+            )
+            AnimeSoftDivider()
+            OfflineBadge()
         }
-    ) {
-        StatusItem(
-            title = "无障碍系统开关",
-            healthy = enabled,
-            positive = "已开启",
-            negative = "未开启",
-            unhealthyColor = accents.danger
-        )
-        StatusItem(
-            title = "服务真实绑定状态",
-            healthy = connected,
-            positive = "已连接",
-            negative = "未连接",
-            unhealthyColor = accents.danger
-        )
-
-        val serviceMessage = when {
-            connected && enabled -> "系统开关已开启，服务已完成真实绑定。"
-            connected -> "服务已连接，但系统开关状态不一致，请检查系统设置。"
-            enabled -> "系统开关已开启，但服务尚未绑定。请尝试关闭后重新开启无障碍服务，并检查后台限制。"
-            else -> "请在系统无障碍设置中找到“瞬跳”，手动开启服务。"
-        }
-
-        Text(
-            text = serviceMessage,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (connected && enabled) colors.onSurfaceVariant else accents.danger
-        )
-
-        PrimaryActionButton(
-            text = "打开无障碍设置",
-            icon = Icons.Outlined.AccessibilityNew,
-            onClick = onOpenAccessibility
-        )
-
-        AnimeSoftDivider()
-
-        StatusItem(
-            title = "电池优化白名单",
-            healthy = batteryIgnored,
-            positive = "已加入",
-            negative = "未加入",
-            unhealthyColor = accents.warning
-        )
-
-        Text(
-            text = if (batteryIgnored) {
-                "系统电池优化已豁免，仍建议检查厂商后台管理设置。"
-            } else {
-                "允许瞬跳不受电池优化限制，有助于降低后台服务被系统中断的概率。"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant
-        )
-
-        SoftOutlinedButton(
-            text = if (batteryIgnored) "查看电池优化设置" else "设置电池优化白名单",
-            icon = Icons.Outlined.BatteryChargingFull,
-            onClick = onRequestBatteryWhitelist
-        )
-
-        AnimeSoftDivider()
-
-        OfflineBadge()
     }
 }
 

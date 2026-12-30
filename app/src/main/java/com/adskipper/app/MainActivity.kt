@@ -99,22 +99,13 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshSystemStatus(this)
-
-        if (!isBatteryOptimizationIgnored()) {
-            openBatteryOptimizationSettings()
-        }
+        if (!isBatteryOptimizationIgnored()) openBatteryOptimizationSettings()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         enableEdgeToEdge()
-
-        setContent {
-            AdSkipperTheme {
-                MainContent()
-            }
-        }
+        setContent { AdSkipperTheme { MainContent() } }
     }
 
     @Composable
@@ -208,11 +199,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleVibrate = viewModel::setVibrateOnSkip,
                                     onChangeDefaultSplashMs = viewModel::setDefaultSplashWindowMs,
                                     onChangePopupExterminateMode = viewModel::setPopupExterminateMode,
-                                    onToggleGlobalPopup = viewModel::setGlobalSkipPopupAds,
-                                    onToggleZeroFlashShield = viewModel::setZeroFlashShieldEnabled,
-                                    onChangeShieldMaxDurationMs = viewModel::setShieldMaxDurationMs,
-                                    onToggleShieldPureSolidOnly = viewModel::setShieldPureSolidOnly,
-                                    onToggleTurboCoordinateMemory = viewModel::setTurboCoordinateMemory
+                                    onToggleGlobalPopup = viewModel::setGlobalSkipPopupAds
                                 )
                             }
 
@@ -267,15 +254,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onCopyReport = {
                                         val copied = copyDiagnosticReport()
-
                                         scope.launch {
                                             snackbarHostState.currentSnackbarData?.dismiss()
                                             snackbarHostState.showSnackbar(
-                                                if (copied) {
-                                                    "脱敏诊断报告已复制到剪贴板"
-                                                } else {
-                                                    "复制失败，请稍后重试"
-                                                }
+                                                if (copied) "脱敏诊断报告已复制到剪贴板" else "复制失败，请稍后重试"
                                             )
                                         }
                                     }
@@ -291,19 +273,9 @@ class MainActivity : ComponentActivity() {
     private fun copyDiagnosticReport(): Boolean {
         return try {
             val report = viewModel.buildDiagnosticReport()
-
             if (report.isBlank()) return false
-
-            val clipboard = getSystemService(
-                ClipboardManager::class.java
-            ) ?: return false
-
-            val clip = ClipData.newPlainText(
-                "瞬跳脱敏诊断报告",
-                report
-            )
-
-            clipboard.setPrimaryClip(clip)
+            val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
+            clipboard.setPrimaryClip(ClipData.newPlainText("瞬跳脱敏诊断报告", report))
             true
         } catch (_: RuntimeException) {
             false
@@ -312,9 +284,7 @@ class MainActivity : ComponentActivity() {
 
     private fun isBatteryOptimizationIgnored(): Boolean {
         return try {
-            getSystemService(PowerManager::class.java)
-                ?.isIgnoringBatteryOptimizations(packageName)
-                ?: false
+            getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) ?: false
         } catch (_: RuntimeException) {
             false
         }
@@ -323,15 +293,8 @@ class MainActivity : ComponentActivity() {
     // 部分系统不提供直接申请入口，或要求额外的 Manifest 权限。
     @SuppressLint("BatteryLife", "MissingPermission")
     private fun requestBatteryWhitelist(): Boolean {
-        if (isBatteryOptimizationIgnored()) {
-            return openBatteryOptimizationSettings()
-        }
-
-        val requestIntent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.fromParts("package", packageName, null)
-        )
-
+        if (isBatteryOptimizationIgnored()) return openBatteryOptimizationSettings()
+        val requestIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null))
         return try {
             batteryRequestLauncher.launch(requestIntent)
             true
@@ -341,17 +304,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openBatteryOptimizationSettings(): Boolean {
-        return tryStartActivity(
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        ) || openAppDetails()
+        return tryStartActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) || openAppDetails()
     }
 
     private fun openAppDetails(): Boolean {
-        val detailIntent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", packageName, null)
-        )
-
+        val detailIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
         return tryStartActivity(detailIntent) ||
             tryStartActivity(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)) ||
             tryStartActivity(Intent(Settings.ACTION_SETTINGS))
@@ -359,7 +316,6 @@ class MainActivity : ComponentActivity() {
 
     private fun tryStartActivity(intent: Intent): Boolean {
         if (isFinishing || isDestroyed) return false
-
         return try {
             startActivity(intent)
             true

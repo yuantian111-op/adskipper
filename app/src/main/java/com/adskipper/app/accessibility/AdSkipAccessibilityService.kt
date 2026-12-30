@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -19,7 +18,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.util.DisplayMetrics
-import android.util.LruCache
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -36,7 +34,6 @@ import com.adskipper.app.engine.PopupCooldownTracker
 import com.adskipper.app.engine.PopupExterminateDecision
 import com.adskipper.app.engine.PopupExterminateMode
 import com.adskipper.app.engine.PopupScanInput
-import com.adskipper.app.engine.SavedSkipCoordinate
 import com.adskipper.app.engine.ScreenBounds
 import com.adskipper.app.engine.SkipActionType
 import com.adskipper.app.engine.SkipCandidate
@@ -47,7 +44,6 @@ import com.adskipper.app.engine.ThrottleGate
 import com.adskipper.app.engine.UiNodeSnapshot
 import com.adskipper.app.engine.WindowScanInput
 import java.util.Collections
-import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,14 +54,14 @@ class AdSkipAccessibilityService : AccessibilityService() {
         private const val SPRINT_THROTTLE_MS = 25L
         private const val NORMAL_THROTTLE_MS = 120L
         private const val POPUP_THROTTLE_MS = 220L
-        private const val MICRO_POLL_INTERVAL_MS = 55L
         private const val TAIL_SCAN_MS = 260L
+        private const val SCROLL_GUARD_QUIET_MS = 450L
+        private const val SCROLL_SETTLE_RESCAN_DELAY_MS = 480L
+        private val ASYNC_SPLASH_RESCAN_DELAYS_MS = longArrayOf(180L, 450L)
         private val ASYNC_POPUP_RESCAN_DELAYS_MS = longArrayOf(900L, 1900L)
         private const val GESTURE_DURATION_MS = 18L
-        private const val DISMISS_AFTER_SKIP_MS = 35L
         private const val GESTURE_TIMEOUT_MS = 1500L
         private const val VIBRATION_DURATION_MS = 15L
-        private const val APP_INFO_CACHE_SIZE = 32
 
         private const val FAST_PATH_MAX_SEEDS = 16
         private const val FAST_PATH_MAX_ANCESTORS = 3
@@ -167,44 +163,34 @@ class AdSkipAccessibilityService : AccessibilityService() {
         val nodeCount: Int,
         val inSplashWindow: Boolean,
         val snapshot: RuntimeConfigSnapshot,
-        val tapX: Int = -1,
-        val tapY: Int = -1,
-        val isMemoryTap: Boolean = false,
         val isPopupExterminate: Boolean = false,
         val popupSignature: String = "",
         val popupMatchChannel: String = ""
-    )
-
-    private data class AppVisualInfo(
-        val backgroundColor: Int,
-        val icon: Drawable?
     )
 
     private val handler = Handler(Looper.getMainLooper())
     private val extractor = AccessibilityNodeExtractor()
     private val matcher = AdSkipMatcherEngine()
     private val popupEngine = PopupAdExterminatorEngine()
-    private val appVisualCache = LruCache<String, AppVisualInfo>(APP_INFO_CACHE_SIZE)
 
     private var tracker = SplashSessionTracker()
-    private var shieldPolicy = SplashShieldPolicy()
+    private val shieldPolicy = SplashShieldPolicy()
     private var popupCooldown = PopupCooldownTracker()
     private var sprintThrottle = ThrottleGate(SPRINT_THROTTLE_MS)
     private var normalThrottle = ThrottleGate(NORMAL_THROTTLE_MS)
     private var popupThrottle = ThrottleGate(POPUP_THROTTLE_MS)
-    private var shieldOverlay: SplashShieldOverlay? = null
 
     private var connected = false
     private var sessionId = 0L
     private var sessionEnteredAtMs = 0L
     private var sessionSkipped = false
-    private var memoryTappedInSession = false
+    private var lastScrolledAtMs = 0L
+    private var scrollSettleSessionId = 0L
+    private var scrollSettlePackage: String? = null
     private var screenWidth = 0
     private var screenHeight = 0
     private var scanQueued = false
     private var tailScheduled = false
-    private var microPollScheduled = false
-    private var dismissAfterSkipScheduled = false
     private var pendingEvent: AccessibilityEvent? = null
     private var pendingPackage: String? = null
     private var pendingGesture: PendingAction? = null
@@ -228,41 +214,32 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val microPollRunnable = object : Runnable {
-        override fun run() {
-            microPollScheduled = false
+    private val scrollSettleRunnable = Runnable {
+        val targetPkg = scrollSettlePackage ?: return@Runnable
+        val expectedSession = scrollSettleSessionId
+        scrollSettlePackage = null
 
-            val overlay = shieldOverlay ?: return
-            if (!connected || !overlay.isShowing || sessionSkipped) {
-                return
-            }
-
-            val pkg = overlay.showingPackage ?: return
-            if (tracker.currentPackageName() != pkg || isKeyguardLocked()) {
-                overlay.dismiss(immediate = true)
-                return
-            }
-
-            if (pendingGesture == null) {
-                scheduleScan(pkg, null)
-            }
-
-            if (connected && overlay.isShowing && !sessionSkipped) {
-                microPollScheduled = handler.postDelayed(this, MICRO_POLL_INTERVAL_MS)
-            }
+        val settleNow = SystemClock.elapsedRealtime()
+        if (
+            connected &&
+            sessionId == expectedSession &&
+            tracker.currentPackageName() == targetPkg &&
+            pendingGesture == null &&
+            !isKeyguardLocked() &&
+            (lastScrolledAtMs == 0L || settleNow - lastScrolledAtMs >= SCROLL_GUARD_QUIET_MS)
+        ) {
+            scheduleScan(
+                pkg = targetPkg,
+                event = null,
+                usePopupThrottle = true
+            )
         }
-    }
-
-    private val dismissAfterSkipRunnable = Runnable {
-        dismissAfterSkipScheduled = false
-        shieldOverlay?.dismiss(immediate = false)
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
 
         resetState()
-        shieldOverlay = SplashShieldOverlay(this, handler)
         connected = true
         mutableLiveConnected.value = true
 
@@ -294,13 +271,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
         val repository = AdSkipperApp.repositoryOrNull() ?: return
         val snapshot = repository.runtimeSnapshotFlow.value
 
-        if (!snapshot.masterEnabled) {
-            dismissShieldImmediate()
-            return
-        }
-
-        if (isKeyguardLocked()) {
-            dismissShieldImmediate()
+        if (!snapshot.masterEnabled || isKeyguardLocked()) {
             return
         }
 
@@ -311,7 +282,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
         val stateChanged = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 
         if (DefaultSkipRules.isAlwaysExcludedPackage(pkg)) {
-            dismissShieldImmediate()
             // 仅切回桌面/主屏时才结束当前应用会话；输入法、音量条、状态栏等瞬态系统浮层不重置应用会话。
             if (stateChanged && isHomeOrLauncherPackage(pkg) && tracker.currentPackageName() != pkg) {
                 changeSession(pkg, null, now)
@@ -326,35 +296,16 @@ class AdSkipAccessibilityService : AccessibilityService() {
             val isPackageSwitch = tracker.currentPackageName() != pkg
 
             if (isPackageSwitch) {
-                if (policy?.enabled != true) {
-                    dismissShieldImmediate()
-                }
                 changeSession(pkg, activity, now)
 
-                // 严格仅在跨应用切入目标包名时才允许拉起无感开屏幕布，同应用内切页永不误拉。
                 if (policy?.enabled == true) {
-                    maybeRaiseShield(
-                        pkg = pkg,
-                        activity = tracker.currentActivityName() ?: activity,
-                        now = now,
-                        snapshot = snapshot,
-                        policy = policy
-                    )
+                    scheduleAsyncSplashRescans(pkg)
                     if (isPopupExterminateActive(snapshot, policy)) {
                         scheduleAsyncPopupRescans(pkg)
                     }
                 }
             } else {
-                val prevActivity = tracker.currentActivityName()
                 tracker.onWindowStateChanged(pkg, activity, now)
-                val currActivity = tracker.currentActivityName()
-
-                if (
-                    shieldOverlay?.isShowing == true &&
-                    (sessionSkipped || (prevActivity != null && currActivity != null && prevActivity != currActivity))
-                ) {
-                    dismissShieldSmooth()
-                }
             }
         }
 
@@ -374,12 +325,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
         val popupActive = isPopupExterminateActive(snapshot, policy)
 
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            lastScrolledAtMs = now
             if (popupActive && !inSplash && pendingGesture == null) {
-                scheduleScan(
-                    pkg = pkg,
-                    event = event,
-                    usePopupThrottle = true
-                )
+                scheduleScrollSettleRescan(pkg)
             }
             return
         }
@@ -422,161 +370,24 @@ class AdSkipAccessibilityService : AccessibilityService() {
         activity: String?,
         now: Long
     ) {
-        val previousPkg = tracker.currentPackageName()
-        if (previousPkg != null && previousPkg != pkg) {
-            shieldPolicy.onPackageBackgrounded(previousPkg, now)
-        }
-
         sessionId += 1L
         sessionEnteredAtMs = now
         sessionSkipped = false
-        memoryTappedInSession = false
+        lastScrolledAtMs = 0L
+        scrollSettlePackage = null
+        scrollSettleSessionId = sessionId
+        handler.removeCallbacks(scrollSettleRunnable)
         tailScheduled = false
         popupCooldown.resetForPackage(pkg)
         sprintThrottle = ThrottleGate(SPRINT_THROTTLE_MS)
         normalThrottle = ThrottleGate(NORMAL_THROTTLE_MS)
         popupThrottle = ThrottleGate(POPUP_THROTTLE_MS)
 
-        stopMicroPolling()
-        cancelDismissAfterSkip()
         tracker.onWindowStateChanged(pkg, activity, now)
 
         releaseEvent(pendingEvent)
         pendingEvent = null
         pendingPackage = null
-    }
-
-    private fun maybeRaiseShield(
-        pkg: String,
-        activity: String?,
-        now: Long,
-        snapshot: RuntimeConfigSnapshot,
-        policy: AppSkipPolicy
-    ) {
-        if (!snapshot.zeroFlashShieldEnabled || sessionSkipped || isKeyguardLocked()) {
-            return
-        }
-
-        val shouldRaise = shieldPolicy.shouldRaiseShieldOnAppEnter(
-            packageName = pkg,
-            activityClassName = activity,
-            nowMs = now,
-            shieldEnabled = snapshot.zeroFlashShieldEnabled,
-            policyEnabled = policy.enabled
-        )
-
-        if (!shouldRaise) {
-            return
-        }
-
-        val overlay = shieldOverlay ?: SplashShieldOverlay(this, handler).also {
-            shieldOverlay = it
-        }
-
-        val pureSolidOnly = snapshot.shieldPureSolidOnly
-        val cached = appVisualCache.get(pkg)
-        if (cached != null) {
-            overlay.show(
-                packageName = pkg,
-                backgroundColor = cached.backgroundColor,
-                appIcon = cached.icon,
-                pureSolidOnly = pureSolidOnly,
-                maxDurationMs = snapshot.shieldMaxDurationMs
-            )
-        } else {
-            overlay.show(
-                packageName = pkg,
-                backgroundColor = SplashShieldOverlay.defaultFallbackColor(this),
-                appIcon = null,
-                pureSolidOnly = pureSolidOnly,
-                maxDurationMs = snapshot.shieldMaxDurationMs
-            )
-            warmAppVisualCacheAndRefresh(pkg, pureSolidOnly, snapshot.shieldMaxDurationMs)
-        }
-
-        startMicroPolling()
-    }
-
-    private fun warmAppVisualCacheAndRefresh(
-        pkg: String,
-        pureSolidOnly: Boolean,
-        maxDurationMs: Long
-    ) {
-        val appContext = applicationContext
-
-        AdSkipperApp.launchBackground {
-            val resolved = try {
-                val bgColor = SplashShieldOverlay.resolveAppSplashBackgroundColor(
-                    context = appContext,
-                    packageName = pkg
-                )
-                val icon = try {
-                    val pm = appContext.packageManager
-                    pm.getApplicationIcon(pm.getApplicationInfo(pkg, 0))
-                } catch (_: RuntimeException) {
-                    null
-                }
-                AppVisualInfo(
-                    backgroundColor = bgColor,
-                    icon = icon
-                )
-            } catch (_: Exception) {
-                null
-            } ?: return@launchBackground
-
-            handler.post {
-                appVisualCache.put(pkg, resolved)
-                val overlay = shieldOverlay
-                if (
-                    connected &&
-                    !sessionSkipped &&
-                    overlay != null &&
-                    overlay.isShowing &&
-                    overlay.showingPackage == pkg
-                ) {
-                    overlay.show(
-                        packageName = pkg,
-                        backgroundColor = resolved.backgroundColor,
-                        appIcon = resolved.icon,
-                        pureSolidOnly = pureSolidOnly,
-                        maxDurationMs = maxDurationMs
-                    )
-                }
-            }
-        }
-    }
-
-    private fun startMicroPolling() {
-        if (microPollScheduled || !connected || sessionSkipped) {
-            return
-        }
-
-        microPollScheduled = handler.postDelayed(
-            microPollRunnable,
-            MICRO_POLL_INTERVAL_MS
-        )
-    }
-
-    private fun stopMicroPolling() {
-        handler.removeCallbacks(microPollRunnable)
-        microPollScheduled = false
-    }
-
-    private fun cancelDismissAfterSkip() {
-        handler.removeCallbacks(dismissAfterSkipRunnable)
-        dismissAfterSkipScheduled = false
-    }
-
-    private fun dismissShieldImmediate() {
-        stopMicroPolling()
-        cancelDismissAfterSkip()
-        shieldOverlay?.dismiss(immediate = true)
-    }
-
-    private fun dismissShieldSmooth() {
-        stopMicroPolling()
-        cancelDismissAfterSkip()
-        shieldOverlay?.dismiss(immediate = false)
     }
 
     private fun activeThrottle(nowMs: Long): ThrottleGate {
@@ -763,9 +574,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 label = candidate.matchedLabel,
                 nodeCount = extracted.snapshots.size,
                 inSplashWindow = true,
-                snapshot = snapshot,
-                tapX = candidate.tapX,
-                tapY = candidate.tapY
+                snapshot = snapshot
             )
 
             if (!canExecute(action, repository)) {
@@ -967,6 +776,17 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun scheduleScrollSettleRescan(pkg: String) {
+        if (!connected || pendingGesture != null) {
+            return
+        }
+
+        scrollSettlePackage = pkg
+        scrollSettleSessionId = sessionId
+        handler.removeCallbacks(scrollSettleRunnable)
+        handler.postDelayed(scrollSettleRunnable, SCROLL_SETTLE_RESCAN_DELAY_MS)
+    }
+
     private fun scheduleTail(pkg: String) {
         if (tailScheduled) {
             return
@@ -985,6 +805,30 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 scheduleScan(pkg, null)
             }
         }, TAIL_SCAN_MS)
+    }
+
+    private fun scheduleAsyncSplashRescans(pkg: String) {
+        val expectedSession = sessionId
+
+        for (delayMs in ASYNC_SPLASH_RESCAN_DELAYS_MS) {
+            handler.postDelayed({
+                val repository = AdSkipperApp.repositoryOrNull() ?: return@postDelayed
+                val snapshot = repository.runtimeSnapshotFlow.value
+                val policy = effectivePolicy(pkg, snapshot) ?: return@postDelayed
+                val now = SystemClock.elapsedRealtime()
+                if (
+                    connected &&
+                    sessionId == expectedSession &&
+                    !sessionSkipped &&
+                    tracker.currentPackageName() == pkg &&
+                    tracker.isInSplashWindow(pkg, policy.splashWindowMs, now) &&
+                    pendingGesture == null &&
+                    !isKeyguardLocked()
+                ) {
+                    scheduleScan(pkg, null)
+                }
+            }, delayMs)
+        }
     }
 
     private fun scheduleAsyncPopupRescans(pkg: String) {
@@ -1010,7 +854,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
         event: AccessibilityEvent?
     ) {
         if (isKeyguardLocked()) {
-            dismissShieldImmediate()
             return
         }
 
@@ -1098,111 +941,55 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 is SkipDecision.NoMatch -> {
                     trace(decision.reason)
 
-                    val hasMainNav = shieldPolicy.hasMainNavigationContent(extracted.snapshots)
-                    if (hasMainNav && inSplash) {
-                        tracker.endSplashWindow(pkg)
-                        dismissShieldSmooth()
+                    if (inSplash) {
+                        val hasMainNav = shieldPolicy.hasMainNavigationContent(extracted.snapshots)
+                        if (hasMainNav) {
+                            tracker.endSplashWindow(pkg)
 
-                        // 主页已就绪时，同步检查主页上层是否叠有启动弹窗广告。
-                        if (popupActive && !sessionSkipped && pendingGesture == null) {
-                            popupThrottle.markExecuted(now)
-                            tryPopupExterminate(
-                                pkg = pkg,
-                                activity = activity,
-                                inSplash = false,
-                                extracted = extracted,
-                                nodeCount = nodeCount,
-                                snapshot = snapshot,
-                                policy = policy,
-                                repository = repository,
-                                now = now
-                            )
+                            // 主页已就绪时，同步检查主页上层是否叠有启动弹窗广告。
+                            if (popupActive && !sessionSkipped && pendingGesture == null) {
+                                popupThrottle.markExecuted(now)
+                                tryPopupExterminate(
+                                    pkg = pkg,
+                                    activity = activity,
+                                    inSplash = false,
+                                    extracted = extracted,
+                                    nodeCount = nodeCount,
+                                    snapshot = snapshot,
+                                    policy = policy,
+                                    repository = repository,
+                                    now = now
+                                )
+                            }
+                            return
                         }
+
+                        // 开屏期且未检测到主页导航时，只跑开屏匹配器，不叠加弹窗消杀。
+                        scheduleTail(pkg)
                         return
                     }
 
-                    val overlay = shieldOverlay
-                    if (
-                        overlay != null &&
-                        overlay.isShowing &&
-                        overlay.showingPackage == pkg &&
-                        shieldPolicy.shouldDismissEarly(
-                            activityClassName = activity,
+                    // 阶段 2：已退出开屏窗且未命中跳过规则时，运行应用内弹窗广告消杀引擎。
+                    if (popupActive && pendingGesture == null) {
+                        val popupHandled = tryPopupExterminate(
+                            pkg = pkg,
+                            activity = activity,
+                            inSplash = false,
+                            extracted = extracted,
                             nodeCount = nodeCount,
-                            elapsedSinceShieldMs = (now - overlay.shownAtElapsedMs)
-                                .coerceAtLeast(0L),
-                            hasAdCandidate = false,
-                            hasMainNavigation = hasMainNav
+                            snapshot = snapshot,
+                            policy = policy,
+                            repository = repository,
+                            now = now
                         )
-                    ) {
-                        dismissShieldSmooth()
-                    }
-
-                    val savedCoord = snapshot.savedCoordinates[pkg]
-                    if (
-                        inSplash &&
-                        !sessionSkipped &&
-                        pendingGesture == null &&
-                        savedCoord != null &&
-                        shieldPolicy.shouldTriggerMemoryTap(
-                            saved = savedCoord,
-                            currentActivityClassName = activity,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight,
-                            elapsedSinceEnterMs = (now - sessionEnteredAtMs)
-                                .coerceAtLeast(0L),
-                            alreadyMemoryTapped = memoryTappedInSession,
-                            turboMemoryEnabled = snapshot.turboCoordinateMemory,
-                            nodeCount = nodeCount,
-                            hasMainNavigation = hasMainNav
-                        )
-                    ) {
-                        memoryTappedInSession = true
-                        dispatchMemoryTap(pkg, activity, savedCoord, nodeCount, snapshot)
-                    } else {
-                        // 阶段 2：开屏未命中且非刚跳完冷却中时，运行应用内弹窗广告消杀引擎。
-                        if (
-                            popupActive &&
-                            pendingGesture == null &&
-                            (!inSplash || !sessionSkipped)
-                        ) {
-                            if (inSplash) {
-                                popupThrottle.markExecuted(now)
-                            }
-                            val popupHandled = tryPopupExterminate(
-                                pkg = pkg,
-                                activity = activity,
-                                inSplash = inSplash,
-                                extracted = extracted,
-                                nodeCount = nodeCount,
-                                snapshot = snapshot,
-                                policy = policy,
-                                repository = repository,
-                                now = now
-                            )
-                            if (popupHandled) {
-                                return
-                            }
-                        }
-
-                        if (inSplash) {
-                            scheduleTail(pkg)
+                        if (popupHandled) {
+                            return
                         }
                     }
                 }
 
                 is SkipDecision.SkippedByGuard -> {
                     trace(decision.reason)
-
-                    val overlay = shieldOverlay
-                    if (
-                        overlay != null &&
-                        overlay.isShowing &&
-                        overlay.showingPackage == pkg &&
-                        !sessionSkipped
-                    ) {
-                        dismissShieldSmooth()
-                    }
                 }
 
                 is SkipDecision.Hit -> {
@@ -1216,9 +1003,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                         label = candidate.matchedLabel,
                         nodeCount = nodeCount,
                         inSplashWindow = inSplash,
-                        snapshot = snapshot,
-                        tapX = candidate.tapX,
-                        tapY = candidate.tapY
+                        snapshot = snapshot
                     )
 
                     if (!canExecute(action, repository)) {
@@ -1247,6 +1032,18 @@ class AdSkipAccessibilityService : AccessibilityService() {
         repository: AdSkipRepository,
         now: Long
     ): Boolean {
+        if (lastScrolledAtMs > 0L && now - lastScrolledAtMs < SCROLL_GUARD_QUIET_MS) {
+            recordTrace(
+                pkg = pkg,
+                activity = activity,
+                nodeCount = nodeCount,
+                inSplash = inSplash,
+                outcome = "滑动防误触静音中",
+                isSkip = false
+            )
+            return false
+        }
+
         val popupInput = PopupScanInput(
             packageName = pkg,
             activityClassName = activity,
@@ -1316,8 +1113,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
                     nodeCount = nodeCount,
                     inSplashWindow = inSplash,
                     snapshot = snapshot,
-                    tapX = candidate.tapX,
-                    tapY = candidate.tapY,
                     isPopupExterminate = true,
                     popupSignature = hit.popupSignature,
                     popupMatchChannel = hit.matchChannel
@@ -1460,12 +1255,22 @@ class AdSkipAccessibilityService : AccessibilityService() {
             }
         }
 
+        if (action.isPopupExterminate) {
+            finishFailure(action, "弹窗目标不支持安全语义点击")
+            return
+        }
+
         if (
             !canExecute(action, repository) ||
-            !matchesCurrentNode(original, candidate.node, action.packageName) ||
+            !matchesCurrentNode(
+                node = original,
+                expected = candidate.node,
+                pkg = action.packageName,
+                requireVisible = true
+            ) ||
             !isActiveTargetWindow(action.packageName, original.windowId)
         ) {
-            finishFailure(action, "手势执行前目标已变化")
+            finishFailure(action, "手势执行前目标已变化或不可见")
             return
         }
 
@@ -1475,7 +1280,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
     private fun matchesCurrentNode(
         node: AccessibilityNodeInfo,
         expected: UiNodeSnapshot,
-        pkg: String
+        pkg: String,
+        requireVisible: Boolean = false
     ): Boolean {
         return try {
             if (
@@ -1483,6 +1289,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 node.packageName?.toString() != pkg ||
                 !node.isEnabled ||
                 node.isPassword ||
+                (requireVisible && !node.isVisibleToUser) ||
                 node.className?.toString() != expected.className ||
                 node.viewIdResourceName != expected.viewIdResourceName ||
                 node.text?.toString() != expected.text ||
@@ -1587,48 +1394,20 @@ class AdSkipAccessibilityService : AccessibilityService() {
             return
         }
 
-        val x = (candidate.tapX + Random.nextInt(-3, 4))
-            .coerceIn(bounds.left, bounds.right - 1)
+        val x = bounds.centerX
+        val y = bounds.centerY
+        val safeEdgeX = (screenWidth * 0.01f).toInt().coerceAtLeast(1)
+        val safeEdgeY = (screenHeight * 0.01f).toInt().coerceAtLeast(1)
 
-        val y = (candidate.tapY + Random.nextInt(-3, 4))
-            .coerceIn(bounds.top, bounds.bottom - 1)
-
-        sendTapGesture(action, x, y)
-    }
-
-    private fun dispatchMemoryTap(
-        pkg: String,
-        activity: String?,
-        saved: SavedSkipCoordinate,
-        nodeCount: Int,
-        snapshot: RuntimeConfigSnapshot
-    ) {
         if (
-            isKeyguardLocked() ||
-            screenWidth <= 0 ||
-            screenHeight <= 0 ||
-            !saved.isCompatibleWith(screenWidth, screenHeight)
+            x !in bounds.left until bounds.right ||
+            y !in bounds.top until bounds.bottom ||
+            x !in safeEdgeX until (screenWidth - safeEdgeX) ||
+            y !in safeEdgeY until (screenHeight - safeEdgeY)
         ) {
+            finishFailure(action, "轻触坐标超出屏幕安全区")
             return
         }
-
-        val x = saved.x.coerceIn(0, screenWidth - 1)
-        val y = saved.y.coerceIn(0, screenHeight - 1)
-
-        val action = PendingAction(
-            sessionId = sessionId,
-            packageName = pkg,
-            activityName = activity,
-            targetKey = "memory_tap",
-            ruleId = "turbo.memory_tap",
-            label = "记忆预击",
-            nodeCount = nodeCount,
-            inSplashWindow = true,
-            snapshot = snapshot,
-            tapX = x,
-            tapY = y,
-            isMemoryTap = true
-        )
 
         sendTapGesture(action, x, y)
     }
@@ -1715,18 +1494,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (action.isMemoryTap) {
-            recordTrace(
-                action.packageName,
-                action.activityName,
-                action.nodeCount,
-                action.inSplashWindow,
-                "已执行 · 记忆坐标预击",
-                false
-            )
-            return
-        }
-
         if (action.isPopupExterminate) {
             val now = SystemClock.elapsedRealtime()
             popupCooldown.recordAttempt(
@@ -1734,17 +1501,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 signature = action.popupSignature,
                 nowMs = now
             )
-
-            val overlay = shieldOverlay
-            if (
-                overlay != null &&
-                overlay.isShowing &&
-                overlay.showingPackage == action.packageName &&
-                !dismissAfterSkipScheduled
-            ) {
-                dismissAfterSkipScheduled = true
-                handler.postDelayed(dismissAfterSkipRunnable, DISMISS_AFTER_SKIP_MS)
-            }
 
             val isFloatingPendant = action.popupMatchChannel == "FLOATING_PENDANT_CLOSE"
             val channel = action.popupMatchChannel.ifBlank {
@@ -1807,12 +1563,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
 
         sessionSkipped = true
-        stopMicroPolling()
-
-        if (shieldOverlay?.isShowing == true && !dismissAfterSkipScheduled) {
-            dismissAfterSkipScheduled = true
-            handler.postDelayed(dismissAfterSkipRunnable, DISMISS_AFTER_SKIP_MS)
-        }
 
         tracker.recordSkipExecuted(
             packageName = action.packageName,
@@ -1836,14 +1586,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
         )
 
         val repository = AdSkipperApp.repositoryOrNull() ?: return
-        val shouldRecordCoord = action.inSplashWindow &&
-            shieldPolicy.isExplicitSplashActivity(action.activityName) &&
-            action.tapX >= 0 &&
-            action.tapY >= 0 &&
-            screenWidth > 0 &&
-            screenHeight > 0
-        val recordW = screenWidth
-        val recordH = screenHeight
 
         AdSkipperApp.launchBackground {
             repository.recordSkipEvent(
@@ -1853,17 +1595,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 actionType = actionType,
                 activityClassName = action.activityName
             )
-
-            if (shouldRecordCoord) {
-                repository.recordSkipCoordinate(
-                    packageName = action.packageName,
-                    x = action.tapX,
-                    y = action.tapY,
-                    screenW = recordW,
-                    screenH = recordH,
-                    activityClassName = action.activityName
-                )
-            }
         }
 
         val prefs = repository.runtimeSnapshotFlow.value
@@ -2010,7 +1741,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        dismissShieldImmediate()
+        // 无叠加窗口状态需要清理。
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -2020,15 +1751,10 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         disconnect()
-        shieldOverlay?.dismiss(immediate = true)
-        shieldOverlay = null
         super.onDestroy()
     }
 
     private fun disconnect() {
-        dismissShieldImmediate()
-        appVisualCache.evictAll()
-
         if (!connected) {
             return
         }
@@ -2041,7 +1767,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
     private fun resetState() {
         handler.removeCallbacksAndMessages(null)
-        shieldOverlay?.dismiss(immediate = true)
 
         releaseEvent(pendingEvent)
         pendingEvent = null
@@ -2050,15 +1775,14 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
         scanQueued = false
         tailScheduled = false
-        microPollScheduled = false
-        dismissAfterSkipScheduled = false
         sessionId += 1L
         sessionEnteredAtMs = 0L
         sessionSkipped = false
-        memoryTappedInSession = false
+        lastScrolledAtMs = 0L
+        scrollSettlePackage = null
+        scrollSettleSessionId = 0L
 
         tracker = SplashSessionTracker()
-        shieldPolicy = SplashShieldPolicy()
         popupCooldown = PopupCooldownTracker()
         sprintThrottle = ThrottleGate(SPRINT_THROTTLE_MS)
         normalThrottle = ThrottleGate(NORMAL_THROTTLE_MS)
